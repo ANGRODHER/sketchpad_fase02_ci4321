@@ -1,174 +1,144 @@
-// Scene constants: geometry, colors and canvas settings. main.ts holds the WebGL code and the game loop.
+// Constantes de la escena: medidas, colores, velocidades y posiciones. main.ts tiene el código WebGL y el bucle del juego.
+export type RGBA = readonly [number, number, number, number];
+export type Vec3c = readonly [number, number, number];
 
-/** Background color sky blue #87ceeb as floats in [0, 1]. */
-export const CLEAR_COLOR: readonly [number, number, number, number] = [0x87 / 255, 0xce / 255, 0xeb / 255, 1];
+/** Color de fondo (provisional hasta tener skybox): azul noche #141a33. */
+export const CLEAR_COLOR: RGBA = [0x14 / 255, 0x1a / 255, 0x33 / 255, 1];
 
-/** Drawing buffer size in pixels, 4:3. CSS scales the canvas to fit the window; the buffer stays fixed. */
+/** Tamaño del buffer de dibujo, 4:3. El CSS escala el canvas; el buffer queda fijo. */
 export const CANVAS_WIDTH = 1024;
 export const CANVAS_HEIGHT = 768;
 
-// ---------------------------------------------------------------------------
-// Ground
-// ---------------------------------------------------------------------------
+/** Formato de vértice intercalado: x, y, z, nx, ny, nz, u, v (las UV quedan listas para las texturas). */
+export const STRIDE_BYTES = 8 * 4;
+export const NORMAL_OFFSET_BYTES = 3 * 4;
+export const UV_OFFSET_BYTES = 6 * 4;
 
-/** Altura (y) del suelo. GROUND_VERTICES y la base de la torreta usan este mismo valor. */
-export const GROUND_Y = -1.0;
 
-/** Interleaved ground vertex data: x, y, z, nx, ny, nz per vertex. Mide 40 x 40: el nivel 3 de fuerza aterriza hasta cerca de z = -15. */
-export const GROUND_VERTICES = new Float32Array([
-  // x,     y,        z,     nx, ny, nz
-  -20.0, GROUND_Y, -20.0,    0.0, 1.0, 0.0, // Vértice 0: Izquierda-Fondo
-   20.0, GROUND_Y, -20.0,    0.0, 1.0, 0.0, // Vértice 1: Derecha-Fondo
-   20.0, GROUND_Y,  20.0,    0.0, 1.0, 0.0, // Vértice 2: Derecha-Frente
-  -20.0, GROUND_Y,  20.0,    0.0, 1.0, 0.0  // Vértice 3: Izquierda-Frente
-]);
+// Escenario
+export const GROUND_Y = 0;
+/** El suelo mide GROUND_SIZE x GROUND_SIZE, centrado en el origen. */
+export const GROUND_SIZE = 40;
+/** El tanque no puede salir de [-ARENA_LIMIT, ARENA_LIMIT] en x y z. */
+export const ARENA_LIMIT = 18.5;
 
-export const GROUND_INDICES = new Uint16Array([
-  2, 1, 0,  // Primer triángulo invertido
-  3, 2, 0   // Segundo triángulo invertido
-]);
 
-// ---------------------------------------------------------------------------
-// Colors
-// ---------------------------------------------------------------------------
+// Colores
+export const COLORS = {
+  GROUND: [0.16, 0.18, 0.24, 1],
+  DARK_METAL: [0.12, 0.13, 0.16, 1],
+  GLOW: [0.25, 0.95, 1.0, 1], // propulsores y anillo (sin iluminación: brillan siempre igual)
+  RING: [0.3, 0.85, 1.0, 1],
+  ENEMY: [0.45, 0.12, 0.14, 1],
+  ENEMY_GLOW: [1.0, 0.3, 0.2, 1],
+  TARGET: [1.0, 0.55, 0.1, 1],
+  BULLET: [1.0, 1.0, 0.6, 1],
+  PREVIEW: [0.85, 0.85, 0.85, 1],
+  BAR_OFF: [0.08, 0.25, 0.3, 1],
+  BAR_ON: [0.3, 0.95, 1.0, 1],
+} as const satisfies Record<string, RGBA>;
 
-/** Material colors, RGBA. Se indexan con COLOR (más abajo), no con números sueltos. */
-export const COLORS: readonly (readonly [number, number, number, number])[] = [
-  [0.55, 0.37, 0.22, 1.0], // ground color (marrón)
-  [0.19, 0.19, 0.21, 1.0], // turret color (gris oscuro)
-  [1.0, 0.4, 0.1, 1.0],    // orange color (objetivos)
-  [0.08, 0.35, 0.18, 1.0], // dark green = off
-  [0.40, 0.85, 0.45, 1.0], // light green = on
-  [0, 0, 0, 1],            // black (proyectil)
-  [0.85, 0.85, 0.85, 1.0], // preview trajectory color (gris claro)
+/** Colores del casco que se recorren con la tecla V. */
+export const TANK_COLORS: readonly RGBA[] = [
+  [0.75, 0.78, 0.85, 1], // plata
+  [0.15, 0.35, 0.75, 1], // azul
+  [0.7, 0.2, 0.75, 1],   // morado
+  [0.85, 0.6, 0.15, 1],  // dorado
+  [0.2, 0.6, 0.35, 1],   // verde
 ];
 
-/** Nombres de los índices de COLORS, para escribir COLORS[COLOR.TURRET]. */
-export const COLOR = {
-  GROUND: 0,
-  TURRET: 1,
-  TARGET: 2,
-  BAR_OFF: 3,
-  BAR_ON: 4,
-  BULLET: 5,
-  PREVIEW: 6
-} as const;
+// Tanque flotante. Se arma en su origen local (centro, a ras de suelo) mirando hacia -Z.
+export const TANK_START: Vec3c = [0, 0, 10];
+/** Altura de flotación y oscilación vertical (amplitud en unidades, frecuencia en Hz). */
+export const HOVER_HEIGHT = 0.6;
+export const HOVER_AMPLITUDE = 0.08;
+export const HOVER_FREQUENCY = 0.6;
 
-// ---------------------------------------------------------------------------
-// Turret: medidas en unidades de mundo. La torreta se arma en el origen local (centro de la base,
-// sobre el suelo) y main.ts la traslada a (turretX, GROUND_Y, TURRET_Z).
-// ---------------------------------------------------------------------------
+/** Velocidades: avance (unidades/s) y giros (grados/s). */
+export const TANK_SPEED = 5.0;
+export const TANK_TURN_SPEED_DEG = 90;
+export const TURRET_TURN_SPEED_DEG = 70;
 
-/** Posición fija de la torreta en z. Solo se mueve en x. */
-export const TURRET_Z = 1.0;
-/** La torreta se mueve en x dentro de [-TURRET_X_LIMIT, TURRET_X_LIMIT]. */
-export const TURRET_X_LIMIT = 2.0;
-/** Velocidad lateral en unidades por segundo. */
-export const TURRET_SPEED = 2.0;
+/** Casco: ancho, alto, largo. */
+export const HULL_SIZE: Vec3c = [1.2, 0.35, 1.6];
+/** Blindaje inclinado delante del casco: largo hacia adelante. */
+export const NOSE_LENGTH = 0.4;
+/** Propulsores: círculos bajo el casco. */
+export const THRUSTER_RADIUS = 0.18;
+/** Anillo triangular: radios exterior e interior, grosor, inclinación (grados) y giro (grados/s). */
+export const RING_OUTER = 1.65;
+export const RING_INNER = 1.45;
+export const RING_THICKNESS = 0.05;
+export const RING_TILT_DEG = 18;
+export const RING_SPIN_DEG = 60;
 
-/** Cuerpo de la torreta: ancho, alto, profundo. */
-export const BODY_SIZE: readonly [number, number, number] = [1.0, 0.4, 0.8];
-/** Altura del pivote del cañón sobre el suelo: un poco por encima de la tapa del cuerpo. */
-export const PIVOT_HEIGHT = BODY_SIZE[1] + 0.05;
-/** Cúpula de la torreta. */
+/** Torreta del tanque. */
+export const TURRET_RADIUS = 0.42;
+export const TURRET_HEIGHT = 0.22;
 export const DOME_RADIUS = 0.3;
-/** Tubo del cañón. */
-export const TUBE_RADIUS = 0.08;
-export const TUBE_LENGTH = 1.1;
-/** Proyectil. */
-export const BULLET_RADIUS = 0.12;
+export const BARREL_RADIUS = 0.07;
+export const BARREL_LENGTH = 1.1;
+/** Altura del pivote del cañón sobre la base de la torreta. */
+export const BARREL_PIVOT_Y = 0.2;
 
+/** Radio de colisión del tanque en el plano xz (mitad del lado de su AABB). */
+export const TANK_HALF_EXTENT = 0.9;
 
-//Indicador de fuerza:
-export const BAR_COUNT = 3;
-export const BAR_SIZE: readonly [number, number, number] = [0.5, 0.075, 0.03];
-export const BAR_GAP = 0.03;
-/** Altura (sobre la base de la torreta) del centro de la barra inferior: el grupo de barras queda centrado en la cara. */
-export const BAR_FIRST_Y = (BODY_SIZE[1] - (BAR_COUNT * BAR_SIZE[1] + (BAR_COUNT - 1) * BAR_GAP)) / 2 + BAR_SIZE[1] / 2;
-
-/** Elevación del tubo, en grados medidos desde la horizontal. */
-export const ELEVATION_MIN_DEG = 5;
-export const ELEVATION_MAX_DEG = 90;
-export const ELEVATION_INITIAL_DEG = 45;
-/** Velocidad de cambio de elevación, grados por segundo. */
+/** Elevación del cañón, en grados desde la horizontal. */
+export const ELEVATION_MIN_DEG = -5;
+export const ELEVATION_MAX_DEG = 60;
+export const ELEVATION_INITIAL_DEG = 10;
 export const ELEVATION_SPEED_DEG = 45;
 
-// ---------------------------------------------------------------------------
-// Physics (unidades de mundo y segundos)
-// ---------------------------------------------------------------------------
+/** Indicador de fuerza en la parte trasera del casco (se moverá a la interfaz 2D). */
+export const BAR_COUNT = 3;
+export const BAR_SIZE: Vec3c = [0.6, 0.06, 0.03];
+export const BAR_GAP = 0.03;
 
-/** Gravedad. Es deliberadamente baja para que el vuelo dure lo suficiente como para verse (0.5 a 1.1 s). */
+
+// Torretas enemigas
+export const ENEMY_POSITIONS: readonly Vec3c[] = [
+  [-12, 0, -10],
+  [12, 0, -8],
+  [0, 0, -16],
+];
+export const ENEMY_BASE_RADIUS = 0.8;
+export const ENEMY_BASE_HEIGHT = 1.0;
+export const ENEMY_HEAD_RADIUS = 0.55;
+export const ENEMY_BARREL_LENGTH = 1.2;
+/** Velocidad con la que la cabeza enemiga gira hacia el tanque (grados/s). */
+export const ENEMY_TURN_SPEED_DEG = 50;
+
+
+// Física (unidades de mundo y segundos)
 export const GRAVITY = 5.0;
-/** Rapidez de salida de la bala para los niveles de fuerza 1, 2 y 3. */
-export const LAUNCH_SPEEDS: readonly [number, number, number] = [5.0, 6.8, 8.9];
-/** Número de esferas que formarán la línea punteada */
+/** Rapidez de salida para los niveles de fuerza 1, 2 y 3. */
+export const LAUNCH_SPEEDS: readonly [number, number, number] = [6.0, 8.0, 10.0];
+export const BULLET_RADIUS = 0.12;
 export const PREVIEW_POINTS_COUNT = 30;
-/** Radio pequeño para cada punto de la trayectoria */
 export const PREVIEW_RADIUS = 0.03;
-/** Paso fijo de la simulación del proyectil */
 export const SIM_STEP = 1 / 120;
 
-// ---------------------------------------------------------------------------
-// Targets
-// ---------------------------------------------------------------------------
 
-/** Con la bala de radio 0.12, el acierto se da a menos de 0.72 entre centros. */
+// Objetivos flotantes (esferas de la fase 1)
 export const TARGET_RADIUS = 0.6;
-
-export const TARGET_POSITIONS: readonly (readonly [number, number, number])[] = [
-  [-2.0, 0.3, -3.0], // izquierdo: cerca y bajo
-  [0.0, 2.4, -5.5],  // central: distancia y altura alta
-  [2.0, 0.9, -11.0],  // derecho: lejos y bajo, solo nivel 3 lo alcanza
+export const TARGET_POSITIONS: readonly Vec3c[] = [
+  [-5, 1.5, -2],
+  [6, 2.5, 0],
+  [-8, 1.0, 8],
+  [9, 1.8, 12],
+  [0, 3.0, -8],
 ];
 
-// ---------------------------------------------------------------------------
-// Cube mesh
-// ---------------------------------------------------------------------------
 
-// 24 vertices (4 per face), not 8 corners. A corner is shared by 3 faces, but a vertex holds
-export const CUBE_VERTICES = new Float32Array([
-  //   x      y      z    nx  ny  nz
-  // +Z face (front)
-  -0.5, -0.5,  0.5,   0,  0,  1, // bottom left
-   0.5, -0.5,  0.5,   0,  0,  1, // bottom right
-   0.5,  0.5,  0.5,   0,  0,  1, // top right
-  -0.5,  0.5,  0.5,   0,  0,  1, // top left
-  // -Z face (back)
-   0.5, -0.5, -0.5,   0,  0, -1,
-  -0.5, -0.5, -0.5,   0,  0, -1,
-  -0.5,  0.5, -0.5,   0,  0, -1,
-   0.5,  0.5, -0.5,   0,  0, -1,
-  // +X face (right)
-   0.5, -0.5,  0.5,   1,  0,  0,
-   0.5, -0.5, -0.5,   1,  0,  0,
-   0.5,  0.5, -0.5,   1,  0,  0,
-   0.5,  0.5,  0.5,   1,  0,  0,
-  // -X face (left)
-  -0.5, -0.5, -0.5,  -1,  0,  0,
-  -0.5, -0.5,  0.5,  -1,  0,  0,
-  -0.5,  0.5,  0.5,  -1,  0,  0,
-  -0.5,  0.5, -0.5,  -1,  0,  0,
-  // +Y face (top)
-  -0.5,  0.5,  0.5,   0,  1,  0,
-   0.5,  0.5,  0.5,   0,  1,  0,
-   0.5,  0.5, -0.5,   0,  1,  0,
-  -0.5,  0.5, -0.5,   0,  1,  0,
-  // -Y face (bottom)
-  -0.5, -0.5, -0.5,   0, -1,  0,
-   0.5, -0.5, -0.5,   0, -1,  0,
-   0.5, -0.5,  0.5,   0, -1,  0,
-  -0.5, -0.5,  0.5,   0, -1,  0,
-]);
-
-/** Two triangles per face, 36 indices. Each face: (0, 1, 2) and (0, 2, 3), both counter-clockwise. */
-export const CUBE_INDICES = new Uint16Array([
-   0,  1,  2,   0,  2,  3, // +Z
-   4,  5,  6,   4,  6,  7, // -Z
-   8,  9, 10,   8, 10, 11, // +X
-  12, 13, 14,  12, 14, 15, // -X
-  16, 17, 18,  16, 18, 19, // +Y
-  20, 21, 22,  20, 22, 23, // -Y
-]);
-
-export const STRIDE_BYTES = 6 * 4; // 4 bytes per float (Float32)
-export const NORMAL_OFFSET_BYTES = 3 * 4;
+// Cámaras
+export const FOV = Math.PI / 4;
+export const NEAR = 0.05;
+export const FAR = 200;
+/** Tercera persona: distancia detrás del tanque y altura. */
+export const THIRD_PERSON_DISTANCE = 6.0;
+export const THIRD_PERSON_HEIGHT = 3.0;
+/** Primera persona: los puntos de la trayectoria más cercanos que esto a la cámara no se dibujan. */
+export const FIRST_PERSON_PREVIEW_SKIP = 1.5;
+/** Cenital: altura de la cámara sobre el tanque. */
+export const TOP_DOWN_HEIGHT = 26;

@@ -1,108 +1,114 @@
-// Física del proyectil: lanzamiento, trayectoria y colisiones.
+// Física del proyectil (tiro parabólico) y colisiones: esfera contra esfera y cajas alineadas a los ejes (AABB).
+import { BULLET_RADIUS, GRAVITY, GROUND_Y, LAUNCH_SPEEDS, TARGET_RADIUS } from './constants';
 
-import {
-  BULLET_RADIUS,
-  GRAVITY,
-  GROUND_Y,
-  LAUNCH_SPEEDS,
-  PIVOT_HEIGHT,
-  PREVIEW_POINTS_COUNT,
-  TARGET_POSITIONS,
-  TARGET_RADIUS,
-  TUBE_LENGTH,
-  TURRET_Z,
-} from './constants';
- 
 export type Vec3 = [number, number, number];
- 
+export type PowerLevel = 1 | 2 | 3;
+
 /** Un disparo en el aire. time = segundos transcurridos desde que salió del cañón. */
 export interface Flight {
   origin: Vec3;
   velocity: Vec3;
   time: number;
 }
- 
-const DEG_TO_RAD = Math.PI / 180;
- 
-/** Centro de la bala cuando reposa en la boca del tubo. */
-export function restPosition(turretX: number, elevationDeg: number): Vec3 {
-  const e = elevationDeg * DEG_TO_RAD;
-  const reach = TUBE_LENGTH + BULLET_RADIUS;
-  return [turretX, GROUND_Y + PIVOT_HEIGHT + reach * Math.sin(e), TURRET_Z - reach * Math.cos(e)];
-}
- 
-/** Crea el disparo: sale de la boca del tubo con la dirección del tubo y la rapidez del nivel de fuerza (1 a 3). */
-export function createFlight(turretX: number, elevationDeg: number, powerLevel: 1 | 2 | 3): Flight {
-  const e = elevationDeg * DEG_TO_RAD;
+
+/** Crea el disparo: sale desde origin en la dirección unitaria del cañón con la rapidez del nivel de fuerza. */
+export function createFlight(origin: Vec3, direction: Vec3, powerLevel: PowerLevel): Flight {
   const speed = LAUNCH_SPEEDS[powerLevel - 1];
-  // Dirección del tubo.
   return {
-    origin: restPosition(turretX, elevationDeg),
-    velocity: [0, speed * Math.sin(e), -speed * Math.cos(e)],
+    origin: [...origin],
+    velocity: [direction[0] * speed, direction[1] * speed, direction[2] * speed],
     time: 0,
   };
 }
- 
-/** Escribe en out la posición del centro de la bala en el instante flight.time. */
-export function flightPosition(flight: Flight, out: Vec3): void {
-  const t = flight.time;
+
+/** Escribe en out la posición del centro de la bala en el instante t: p(t) = p0 + v t - g t² / 2 (solo en y). */
+export function positionAt(flight: Flight, t: number, out: Vec3): Vec3 {
   out[0] = flight.origin[0] + flight.velocity[0] * t;
   out[1] = flight.origin[1] + flight.velocity[1] * t - 0.5 * GRAVITY * t * t;
   out[2] = flight.origin[2] + flight.velocity[2] * t;
+  return out;
 }
- 
+
+export function flightPosition(flight: Flight, out: Vec3): Vec3 {
+  return positionAt(flight, flight.time, out);
+}
+
 /** Hay acierto cuando la distancia entre centros es menor que la suma de los radios. */
-export function hitsTarget(position: Vec3, targetIndex: number): boolean {
-  const target = TARGET_POSITIONS[targetIndex];
+export function hitsTarget(position: Vec3, target: readonly [number, number, number]): boolean {
   const dx = position[0] - target[0];
   const dy = position[1] - target[1];
   const dz = position[2] - target[2];
   const reach = TARGET_RADIUS + BULLET_RADIUS;
   return dx * dx + dy * dy + dz * dz < reach * reach;
 }
- 
+
 /** La bala toca el suelo cuando su centro baja a un radio de altura sobre él. */
 export function touchesGround(position: Vec3): boolean {
   return position[1] <= GROUND_Y + BULLET_RADIUS;
 }
 
-/** Calcula los puntos de la trayectoria en el espacio 3D para la vista previa del disparo. */
-export function getTrajectoryPoints(
-  turretX: number,
-  elevationDeg: number,
-  powerLevel: 1 | 2 | 3,
-  count: number = PREVIEW_POINTS_COUNT
-): Vec3[] {
-  const origin = restPosition(turretX, elevationDeg);
-  const e = elevationDeg * DEG_TO_RAD;
-  const speed = LAUNCH_SPEEDS[powerLevel - 1];
-  const velocity: Vec3 = [0, speed * Math.sin(e), -speed * Math.cos(e)];
+// ---------------------------------------------------------------------------
+// AABB: caja alineada a los ejes, descrita por sus esquinas mínima y máxima.
+// ---------------------------------------------------------------------------
 
-  // Ecuación cuadrática para hallar el tiempo total de vuelo hasta el suelo (y = GROUND_Y)
-  const a = 0.5 * GRAVITY;
-  const b = -velocity[1];
-  const discriminant = b * b - 4 * a * (origin[1] - GROUND_Y);
-  
-  let totalTime = 1.5; // Tiempo máximo por defecto si no intersecta
-  if (discriminant >= 0) {
-    const t1 = (-b - Math.sqrt(discriminant)) / (2 * a);
-    const t2 = (-b + Math.sqrt(discriminant)) / (2 * a);
-    totalTime = Math.max(t1, t2);
-    if (totalTime < 0) totalTime = 1.5;
+export interface AABB {
+  min: Vec3;
+  max: Vec3;
+}
+
+export function aabbFromCenter(center: readonly number[], half: readonly number[]): AABB {
+  return {
+    min: [center[0] - half[0], center[1] - half[1], center[2] - half[2]],
+    max: [center[0] + half[0], center[1] + half[1], center[2] + half[2]],
+  };
+}
+
+/**
+ * Colisión AABB contra AABB. Dos cajas se tocan si se solapan en los TRES ejes a la vez.
+ * Devuelve la tupla (hay colisión, vector de separación). El vector es el desplazamiento más corto
+ * que hay que sumarle a la caja a para sacarla de b: se toma el eje con menor solapamiento y
+ * el signo según de qué lado de b está el centro de a. Si no hay colisión, el vector es (0, 0, 0).
+ */
+export function intersectAABB(a: AABB, b: AABB): [boolean, Vec3] {
+  const push: Vec3 = [0, 0, 0];
+  let smallest = Infinity;
+  let axis = -1;
+  let sign = 1;
+  for (let i = 0; i < 3; i++) {
+    const overlap = Math.min(a.max[i], b.max[i]) - Math.max(a.min[i], b.min[i]);
+    if (overlap <= 0) return [false, push]; // separadas en este eje: no hay colisión
+    if (overlap < smallest) {
+      smallest = overlap;
+      axis = i;
+      const centerA = (a.min[i] + a.max[i]) / 2;
+      const centerB = (b.min[i] + b.max[i]) / 2;
+      sign = centerA < centerB ? -1 : 1;
+    }
   }
+  push[axis] = sign * smallest;
+  return [true, push];
+}
+
+/** Caja de la bala (el cubo que envuelve a la esfera) en una posición. */
+export function bulletBox(position: Vec3): AABB {
+  return aabbFromCenter(position, [BULLET_RADIUS, BULLET_RADIUS, BULLET_RADIUS]);
+}
+
+/** Puntos de la parábola para la vista previa. Se detiene en el suelo o al chocar con un obstáculo. */
+export function trajectoryPoints(flight: Flight, count: number, obstacles: readonly AABB[]): Vec3[] {
+  // Tiempo hasta el suelo: raíz positiva de y0 + vy t - g t² / 2 = GROUND_Y.
+  const a = 0.5 * GRAVITY;
+  const b = -flight.velocity[1];
+  const c = GROUND_Y - flight.origin[1];
+  const discriminant = b * b - 4 * a * c;
+  const totalTime = discriminant >= 0 ? (-b + Math.sqrt(discriminant)) / (2 * a) : 2;
 
   const points: Vec3[] = [];
-  for (let i = 0; i < count; i++) {
-    // Empezamos desde i + 1 para que el primer punto no se encime exactamente en la bala en reposo
-    const t = ((i + 1) / count) * totalTime;
-    const pt: Vec3 = [
-      origin[0] + velocity[0] * t,
-      origin[1] + velocity[1] * t - 0.5 * GRAVITY * t * t,
-      origin[2] + velocity[2] * t,
-    ];
-    // Si la parábola cruza el suelo, detenemos la generación de puntos
-    if (pt[1] < GROUND_Y) break;
-    points.push(pt);
+  for (let i = 1; i <= count; i++) {
+    const p = positionAt(flight, (i / count) * totalTime, [0, 0, 0]);
+    if (p[1] < GROUND_Y) break;
+    if (obstacles.some((box) => intersectAABB(bulletBox(p), box)[0])) break;
+    points.push(p);
   }
   return points;
 }

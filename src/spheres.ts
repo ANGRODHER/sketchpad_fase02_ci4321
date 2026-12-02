@@ -1,4 +1,5 @@
-// Genera los datos de una esfera con posiciones y normales: x, y, z, nx, ny, nz.
+// Genera los datos de una esfera con posiciones, normales y UV: x, y, z, nx, ny, nz, u, v.
+// u recorre la longitud (0 a 1) y v la latitud (1 en el polo norte, 0 en el polo sur).
 // Los triángulos quedan en sentido antihorario visto desde afuera
 // Se usa con radius = 1 y se dimensiona con scale en la matriz de modelo.
 export function createSphereData(radius: number, rings: number, sectors: number) {
@@ -23,7 +24,7 @@ export function createSphereData(radius: number, rings: number, sectors: number)
       const ny = Math.cos(theta);
       const nz = Math.sin(theta) * Math.sin(phi);
  
-      vertices.push(x, y, z, nx, ny, nz);
+      vertices.push(x, y, z, nx, ny, nz, u, 1 - v);
     }
   }
  

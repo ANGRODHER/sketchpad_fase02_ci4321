@@ -1,450 +1,700 @@
-// Juego de torreta: lanzamiento de esferas en 3D.
+// Fase 2: tanque flotante futurista con árbol de escena jerárquico, movimiento completo y tres cámaras.
 import './style.css';
-import { mat3, mat4 } from 'gl-matrix';
+import { mat3, mat4, vec3 } from 'gl-matrix';
 import { ATTRIB, createFixedFunction, LIGHTING } from './vendor/ff/ff';
 import {
+  ARENA_LIMIT,
   BAR_COUNT,
-  BAR_FIRST_Y,
   BAR_GAP,
   BAR_SIZE,
-  BODY_SIZE,
+  BARREL_LENGTH,
+  BARREL_PIVOT_Y,
+  BARREL_RADIUS,
   BULLET_RADIUS,
   CANVAS_HEIGHT,
   CANVAS_WIDTH,
   CLEAR_COLOR,
-  COLOR,
   COLORS,
-  CUBE_INDICES,
-  CUBE_VERTICES,
   DOME_RADIUS,
   ELEVATION_INITIAL_DEG,
   ELEVATION_MAX_DEG,
   ELEVATION_MIN_DEG,
   ELEVATION_SPEED_DEG,
-  GROUND_INDICES,
-  GROUND_VERTICES,
-  GROUND_Y,
+  ENEMY_BARREL_LENGTH,
+  ENEMY_BASE_HEIGHT,
+  ENEMY_BASE_RADIUS,
+  ENEMY_HEAD_RADIUS,
+  ENEMY_POSITIONS,
+  ENEMY_TURN_SPEED_DEG,
+  FAR,
+  FIRST_PERSON_PREVIEW_SKIP,
+  FOV,
+  GROUND_SIZE,
+  HOVER_AMPLITUDE,
+  HOVER_FREQUENCY,
+  HOVER_HEIGHT,
+  HULL_SIZE,
+  NEAR,
   NORMAL_OFFSET_BYTES,
-  PIVOT_HEIGHT,
-  PREVIEW_RADIUS,
+  NOSE_LENGTH,
   PREVIEW_POINTS_COUNT,
+  PREVIEW_RADIUS,
+  RING_INNER,
+  RING_OUTER,
+  RING_SPIN_DEG,
+  RING_THICKNESS,
+  RING_TILT_DEG,
   SIM_STEP,
   STRIDE_BYTES,
+  TANK_COLORS,
+  TANK_HALF_EXTENT,
+  TANK_SPEED,
+  TANK_START,
+  TANK_TURN_SPEED_DEG,
   TARGET_POSITIONS,
   TARGET_RADIUS,
-  TUBE_LENGTH,
-  TUBE_RADIUS,
-  TURRET_SPEED,
-  TURRET_X_LIMIT,
-  TURRET_Z,
+  THIRD_PERSON_DISTANCE,
+  THIRD_PERSON_HEIGHT,
+  THRUSTER_RADIUS,
+  TOP_DOWN_HEIGHT,
+  TURRET_HEIGHT,
+  TURRET_RADIUS,
+  TURRET_TURN_SPEED_DEG,
+  UV_OFFSET_BYTES,
 } from './constants';
+import type { RGBA } from './constants';
 import { createSphereData } from './spheres';
 import { createCylinderData } from './cylinders';
-import { createFlight, flightPosition, hitsTarget, touchesGround, getTrajectoryPoints } from './physics';
-import type { Flight, Vec3 } from './physics';
- 
-// Crear una interfaz para representar un objeto de la escena
-interface SceneObject {
-  vao: WebGLVertexArrayObject;
-  indexCount: number;
-  modelMatrix: mat4;
-  color: readonly [number, number, number, number];
-  visible: boolean; // false: render lo salta (objetivo ya alcanzado)
-  unlit: boolean; // true: se dibuja sin iluminación, con color plano (barras del indicador)
-}
- 
-// Las piezas de la torreta.
-interface TurretParts {
-  body: SceneObject;   // cuerpo 
-  dome: SceneObject;   // torreta 
-  tube: SceneObject;   // cañón 
-  bullet: SceneObject; // proyectil
-  bars: SceneObject[]; // indicador de fuerza
-}
- 
-interface Scene {
-  turret: TurretParts;
-  targets: SceneObject[];
-  previewDots: SceneObject[];
-}
- 
+import { createBoxData, createPlaneData, createTriangleRingData, createWedgeData } from './meshes';
+import type { MeshData } from './meshes';
+import { SceneNode, collectDrawables, updateWorldMatrices } from './scene';
+import type { Material, Mesh } from './scene';
+import {
+  aabbFromCenter,
+  bulletBox,
+  createFlight,
+  flightPosition,
+  hitsTarget,
+  intersectAABB,
+  touchesGround,
+  trajectoryPoints,
+} from './physics';
+import type { AABB, Flight, PowerLevel, Vec3 } from './physics';
+
 type FF = ReturnType<typeof createFixedFunction>;
- 
-const MAX_DT = 0.1; // seconds
-const DEG_TO_RAD = Math.PI / 180;
- 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max);
-}
- 
+
+const MAX_DT = 0.1; // segundos
+const DEG = Math.PI / 180;
+
+const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+
+
+// WebGL: contexto, mallas (VAO) y estado fijo
 function getContext(canvas: HTMLCanvasElement): WebGL2RenderingContext {
   const gl = canvas.getContext('webgl2');
   if (!gl) throw new Error('WebGL2 is not available.');
   return gl;
 }
- 
-function createVertexBuffer(gl: WebGL2RenderingContext, data: Float32Array): WebGLBuffer {
-  const buffer = gl.createBuffer()!;
-  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-  gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-  return buffer;
-}
- 
-function createIndexBuffer(gl: WebGL2RenderingContext, data: Uint16Array): WebGLBuffer {
-  const buffer = gl.createBuffer()!;
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffer);
-  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, data, gl.STATIC_DRAW);
-  return buffer;
-}
- 
-function createVAO(gl: WebGL2RenderingContext, vertices: WebGLBuffer, indices: WebGLBuffer): WebGLVertexArrayObject {
+
+/** Sube los datos de una malla y arma su VAO con posición, normal y UV en los slots de FF. */
+function createMesh(gl: WebGL2RenderingContext, data: MeshData): Mesh {
   const vao = gl.createVertexArray()!;
   gl.bindVertexArray(vao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, data.vertices, gl.STATIC_DRAW);
   gl.enableVertexAttribArray(ATTRIB.POSITION);
   gl.vertexAttribPointer(ATTRIB.POSITION, 3, gl.FLOAT, false, STRIDE_BYTES, 0);
   gl.enableVertexAttribArray(ATTRIB.NORMAL);
   gl.vertexAttribPointer(ATTRIB.NORMAL, 3, gl.FLOAT, false, STRIDE_BYTES, NORMAL_OFFSET_BYTES);
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
+  gl.enableVertexAttribArray(ATTRIB.UV);
+  gl.vertexAttribPointer(ATTRIB.UV, 2, gl.FLOAT, false, STRIDE_BYTES, UV_OFFSET_BYTES);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, data.indices, gl.STATIC_DRAW);
   gl.bindVertexArray(null);
-  return vao;
+  return { vao, indexCount: data.indices.length };
 }
- 
+
 function setupState(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement): void {
   canvas.width = CANVAS_WIDTH;
   canvas.height = CANVAS_HEIGHT;
   gl.viewport(0, 0, canvas.width, canvas.height);
   gl.clearColor(...CLEAR_COLOR);
-  gl.enable(gl.DEPTH_TEST); 
-  gl.enable(gl.CULL_FACE); 
+  gl.enable(gl.DEPTH_TEST);
+  gl.enable(gl.CULL_FACE);
 }
 
-// Configuración de la escena: iluminación, cámara y proyección.
-function setupScene(ff: FF): void {
-  ff.enable(LIGHTING);
-  ff.setGlobalAmbient([0.2, 0.2, 0.2, 1]); 
- 
-  
-  ff.setLight(0, { position: [1, 1, 0.5, 0], diffuse: [1, 1, 1, 1] });
+function setupLighting(ff: FF): void {
+  ff.setGlobalAmbient([0.3, 0.3, 0.35, 1]);
+  ff.setLight(0, { position: [1, 1.5, 0.7, 0], diffuse: [1, 1, 1, 1] });
   ff.enableLight(0);
- 
-  // Cámara única, fija: detrás y por encima de la torreta. Mira a y = 0.5 para que
-  // el borde inferior de la torreta quede dentro del encuadre en todo su recorrido lateral.
-  const view = mat4.lookAt(mat4.create(), [0, 2, 5.75], [0, 0.5, 0], [0, 1, 0]);
-  ff.setViewMatrix(view);
-  // Aspect = width / height of the drawing buffer (4:3). A wrong aspect stretches the picture.
-  const projection = mat4.perspective(mat4.create(), Math.PI / 4, CANVAS_WIDTH / CANVAS_HEIGHT, 0.1, 100);
+  const projection = mat4.perspective(mat4.create(), FOV, CANVAS_WIDTH / CANVAS_HEIGHT, NEAR, FAR);
   ff.setProjectionMatrix(projection);
 }
- 
-// Game state: everything the simulation needs.
-type PowerLevel = 1 | 2 | 3;
+
+
+// Estado del juego
+/** 0 = tercera persona, 1 = cenital, 2 = primera persona. La tecla C las recorre en ese orden. */
+type CameraMode = 0 | 1 | 2;
+
 const state = {
-  turretX: 0, // posición lateral de la torreta
-  elevationDeg: ELEVATION_INITIAL_DEG, // elevación del tubo, en grados desde la horizontal
-  powerLevel: 1 as PowerLevel, // nivel de fuerza elegido (1 a 3)
-  flight: null as Flight | null, // disparo en el aire; null = la bala reposa en la punta del tubo (disparo disponible)
-  targetsAlive: TARGET_POSITIONS.map(() => true), // un valor por objetivo; false = ya fue alcanzado
+  tankX: TANK_START[0],
+  tankZ: TANK_START[2],
+  tankYaw: 0, // radianes; 0 = mirando hacia -Z
+  turretYaw: 0, // relativo al casco
+  elevationDeg: ELEVATION_INITIAL_DEG,
+  powerLevel: 1 as PowerLevel,
+  flight: null as Flight | null, // null = la bala reposa en la boca del cañón (disparo disponible)
+  targetsAlive: TARGET_POSITIONS.map(() => true),
+  enemiesAlive: ENEMY_POSITIONS.map(() => true),
+  enemyYaw: ENEMY_POSITIONS.map(() => 0),
+  score: 0, // objetivos y torretas destruidos; lo mostrará la interfaz 2D
+  camera: 0 as CameraMode, // se conserva al reiniciar
+  colorIndex: 0, // se conserva al reiniciar
+  time: 0, // segundos de juego: anima la flotación y el anillo
 };
- 
+
 function resetGame(): void {
-  state.turretX = 0;
+  state.tankX = TANK_START[0];
+  state.tankZ = TANK_START[2];
+  state.tankYaw = 0;
+  state.turretYaw = 0;
   state.elevationDeg = ELEVATION_INITIAL_DEG;
   state.powerLevel = 1;
-  state.flight = null; // la bala vuelve a la punta del cañón
-  state.targetsAlive = TARGET_POSITIONS.map(() => true); // los tres objetivos reaparecen
+  state.flight = null;
+  state.targetsAlive = TARGET_POSITIONS.map(() => true);
+  state.enemiesAlive = ENEMY_POSITIONS.map(() => true);
+  state.enemyYaw = ENEMY_POSITIONS.map(() => 0);
+  state.score = 0;
 }
- 
-// Input. Dos conjuntos de teclas, indexados por KeyboardEvent.code:
+
+// Entrada: teclas sostenidas (keysDown) y pulsaciones de un frame (keysPressed), por KeyboardEvent.code
 const keysDown = new Set<string>();
 const keysPressed = new Set<string>();
-// Teclas cuyo comportamiento por defecto hay que bloquear.
 const PREVENT_DEFAULT_KEYS = new Set(['Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
- 
+
 function setupInput(): void {
   window.addEventListener('keydown', (e) => {
     if (PREVENT_DEFAULT_KEYS.has(e.code)) e.preventDefault();
-    if (e.repeat) return; // holding a key counts as one press
+    if (e.repeat) return; // mantener una tecla cuenta como una pulsación
     keysDown.add(e.code);
     keysPressed.add(e.code);
   });
-  window.addEventListener('keyup', (e) => {
-    keysDown.delete(e.code);
-  });
-  // Si la ventana pierde el foco con una tecla presionada, el keyup nunca llega: limpiar para que no quede "pegada".
-  window.addEventListener('blur', () => {
-    keysDown.clear();
-  });
+  window.addEventListener('keyup', (e) => keysDown.delete(e.code));
+  // Si la ventana pierde el foco con una tecla presionada, el keyup nunca llega.
+  window.addEventListener('blur', () => keysDown.clear());
 }
- 
-// Lo que el jugador quiere hacer en este frame, ya interpretado. update() lee esto
-interface Input {
-  move: number; // -1 izquierda, 0 quieto, +1 derecha
-  tilt: number; // -1 baja el tubo, 0 quieto, +1 lo sube
-  fire: boolean; // Espacio
-  reset: boolean; // R
-  selectPower: PowerLevel | null; // 1, 2 o 3 si se presionó alguna de esas teclas
-  cyclePower: boolean; // F
-}
-const input: Input = { move: 0, tilt: 0, fire: false, reset: false, selectPower: null, cyclePower: false };
- 
-// Loop phase 1. Traduce el estado de las teclas a un Input y limpia los flancos del frame.
+
+const input = {
+  move: 0, // W +1 avanza, S -1 retrocede
+  turn: 0, // A +1 gira a la izquierda, D -1 a la derecha
+  turretTurn: 0, // ← +1, → -1
+  tilt: 0, // ↑ +1 sube el cañón, ↓ -1 lo baja
+  fire: false,
+  reset: false,
+  selectPower: null as PowerLevel | null,
+  cyclePower: false,
+  nextCamera: false,
+  nextColor: false,
+};
+
+const axis = (positive: string, negative: string) => (keysDown.has(positive) ? 1 : 0) - (keysDown.has(negative) ? 1 : 0);
+
 function processInput(): void {
-  input.move = (keysDown.has('ArrowRight') ? 1 : 0) - (keysDown.has('ArrowLeft') ? 1 : 0);
-  input.tilt = (keysDown.has('ArrowUp') ? 1 : 0) - (keysDown.has('ArrowDown') ? 1 : 0);
+  input.move = axis('KeyW', 'KeyS');
+  input.turn = axis('KeyA', 'KeyD');
+  input.turretTurn = axis('ArrowLeft', 'ArrowRight');
+  input.tilt = axis('ArrowUp', 'ArrowDown');
   input.fire = keysPressed.has('Space');
   input.reset = keysPressed.has('KeyR');
   input.cyclePower = keysPressed.has('KeyF');
-  // El código de la tecla "1" es Digit1 (fila superior) o Numpad1 (teclado numérico).
+  input.nextCamera = keysPressed.has('KeyC');
+  input.nextColor = keysPressed.has('KeyV');
   if (keysPressed.has('Digit1') || keysPressed.has('Numpad1')) input.selectPower = 1;
   else if (keysPressed.has('Digit2') || keysPressed.has('Numpad2')) input.selectPower = 2;
   else if (keysPressed.has('Digit3') || keysPressed.has('Numpad3')) input.selectPower = 3;
   else input.selectPower = null;
-  keysPressed.clear(); // cada pulsación cuenta una sola vez
+  keysPressed.clear();
 }
- 
-// Loop phase 2, parte A: actualiza el estado de la simulación según lo que el jugador quiere hacer.
+// Árbol de escena
+interface World {
+  root: SceneNode;
+  tank: SceneNode; // raíz del tanque: posición, flotación y rumbo
+  ring: SceneNode; // anillo triangular: inclinación + giro continuo
+  turret: SceneNode; // gira con ← →
+  barrelPivot: SceneNode; // sube y baja con ↑ ↓
+  muzzle: SceneNode; // punta del cañón: origen del disparo y de la cámara en primera persona
+  bars: SceneNode[];
+  bullet: SceneNode;
+  previewDots: SceneNode[];
+  targets: SceneNode[];
+  enemies: { root: SceneNode; head: SceneNode; barrelPivot: SceneNode }[];
+  tankMaterial: Material;
+}
+
+interface Meshes {
+  box: Mesh;
+  wedge: Mesh;
+  sphere: Mesh;
+  cylinder: Mesh;
+  plane: Mesh;
+  ring: Mesh;
+}
+
+const lit = (color: RGBA): Material => ({ color, texture: null, lit: true });
+const glow = (color: RGBA): Material => ({ color, texture: null, lit: false });
+
+/** Crea un nodo con malla y una transformación local fija (la escala solo afecta a la malla, no a sus hermanos). */
+function part(name: string, mesh: Mesh, material: Material, build: (m: mat4) => void): SceneNode {
+  const node = new SceneNode(name, mesh, material);
+  build(node.local);
+  return node;
+}
+
+function buildTank(meshes: Meshes, tankMaterial: Material) {
+  const dark = lit(COLORS.DARK_METAL);
+  const glowMat = glow(COLORS.GLOW);
+  const [hw, hh, hl] = HULL_SIZE;
+
+  // Casco: caja + blindaje inclinado (cuña triangular) + propulsores circulares debajo.
+  const hull = new SceneNode('casco').add(
+    part('casco-malla', meshes.box, tankMaterial, (m) => mat4.scale(m, m, HULL_SIZE)),
+    part('nariz', meshes.wedge, tankMaterial, (m) => {
+      mat4.translate(m, m, [0, -hh / 2, -hl / 2]);
+      mat4.scale(m, m, [hw, hh, NOSE_LENGTH]);
+    }),
+  );
+  for (const x of [-1, 1]) {
+    for (const z of [-1, 1]) {
+      hull.add(
+        part('propulsor', meshes.cylinder, glowMat, (m) => {
+          mat4.translate(m, m, [x * hw * 0.32, -hh / 2, z * hl * 0.32]);
+          mat4.rotateX(m, m, -Math.PI / 2); // el eje del cilindro (-Z) pasa a apuntar hacia abajo
+          mat4.scale(m, m, [THRUSTER_RADIUS, THRUSTER_RADIUS, 0.08]);
+        }),
+      );
+    }
+  }
+  // Indicador de fuerza en la cara trasera (+Z) del casco.
+  const bars = Array.from({ length: BAR_COUNT }, (_, i) =>
+    part('barra', meshes.box, glow(COLORS.BAR_OFF), (m) => {
+      const y = -hh / 2 + 0.07 + i * (BAR_SIZE[1] + BAR_GAP);
+      mat4.translate(m, m, [0, y, hl / 2 + BAR_SIZE[2] / 2]);
+      mat4.scale(m, m, BAR_SIZE);
+    }),
+  );
+  hull.add(...bars);
+
+  // Anillo triangular: su matriz local se recalcula cada frame (inclinación fija * giro).
+  const ring = new SceneNode('anillo').add(
+    new SceneNode('anillo-malla', meshes.ring, glow(COLORS.RING)),
+  );
+
+  // Cañón: pivote (elevación) -> tubo, boca y punta.
+  const muzzle = new SceneNode('punta');
+  mat4.translate(muzzle.local, muzzle.local, [0, 0, -BARREL_LENGTH]);
+  const barrelPivot = new SceneNode('pivote-cañon').add(
+    part('tubo', meshes.cylinder, dark, (m) => mat4.scale(m, m, [BARREL_RADIUS, BARREL_RADIUS, BARREL_LENGTH])),
+    part('boca', meshes.cylinder, glowMat, (m) => {
+      mat4.translate(m, m, [0, 0, -BARREL_LENGTH + 0.12]);
+      mat4.scale(m, m, [BARREL_RADIUS * 1.5, BARREL_RADIUS * 1.5, 0.12]);
+    }),
+    muzzle,
+  );
+
+  // Torreta: base cilíndrica + cúpula + cañón. Su matriz local (giro) se recalcula cada frame.
+  const turret = new SceneNode('torreta').add(
+    part('torreta-base', meshes.cylinder, tankMaterial, (m) => {
+      mat4.rotateX(m, m, Math.PI / 2); // eje del cilindro hacia arriba
+      mat4.scale(m, m, [TURRET_RADIUS, TURRET_RADIUS, TURRET_HEIGHT]);
+    }),
+    part('cupula', meshes.sphere, tankMaterial, (m) => {
+      mat4.translate(m, m, [0, TURRET_HEIGHT, 0.05]);
+      mat4.scale(m, m, [DOME_RADIUS, DOME_RADIUS * 0.6, DOME_RADIUS]);
+    }),
+    barrelPivot,
+  );
+
+  const tank = new SceneNode('tanque').add(hull, ring, turret);
+  return { tank, ring, turret, barrelPivot, muzzle, bars };
+}
+
+function buildEnemy(meshes: Meshes, position: readonly [number, number, number]) {
+  const body = lit(COLORS.ENEMY);
+  const dark = lit(COLORS.DARK_METAL);
+  const glowMat = glow(COLORS.ENEMY_GLOW);
+
+  const barrelPivot = new SceneNode('enemigo-pivote');
+  mat4.translate(barrelPivot.local, barrelPivot.local, [0, 0.1, 0]);
+  barrelPivot.add(
+    part('enemigo-tubo', meshes.cylinder, dark, (m) => mat4.scale(m, m, [0.1, 0.1, ENEMY_BARREL_LENGTH])),
+    part('enemigo-boca', meshes.cylinder, glowMat, (m) => {
+      mat4.translate(m, m, [0, 0, -ENEMY_BARREL_LENGTH + 0.1]);
+      mat4.scale(m, m, [0.14, 0.14, 0.1]);
+    }),
+  );
+  const head = new SceneNode('enemigo-cabeza').add(
+    part('enemigo-cabeza-malla', meshes.sphere, body, (m) =>
+      mat4.scale(m, m, [ENEMY_HEAD_RADIUS, ENEMY_HEAD_RADIUS * 0.8, ENEMY_HEAD_RADIUS]),
+    ),
+    part('enemigo-ojo', meshes.sphere, glowMat, (m) => {
+      mat4.translate(m, m, [0, 0.15, -ENEMY_HEAD_RADIUS * 0.85]);
+      mat4.scale(m, m, [0.12, 0.08, 0.08]);
+    }),
+    barrelPivot,
+  );
+  const root = new SceneNode('torreta-enemiga').add(
+    part('enemigo-base', meshes.cylinder, body, (m) => {
+      mat4.rotateX(m, m, Math.PI / 2);
+      mat4.scale(m, m, [ENEMY_BASE_RADIUS, ENEMY_BASE_RADIUS, ENEMY_BASE_HEIGHT]);
+    }),
+    part('enemigo-franja', meshes.cylinder, glowMat, (m) => {
+      mat4.translate(m, m, [0, ENEMY_BASE_HEIGHT * 0.6, 0]);
+      mat4.rotateX(m, m, Math.PI / 2);
+      mat4.scale(m, m, [ENEMY_BASE_RADIUS * 1.04, ENEMY_BASE_RADIUS * 1.04, 0.08]);
+    }),
+    head,
+  );
+  mat4.fromTranslation(root.local, position);
+  mat4.fromTranslation(head.local, [0, ENEMY_BASE_HEIGHT + ENEMY_HEAD_RADIUS * 0.6, 0]);
+  return { root, head, barrelPivot };
+}
+
+function buildWorld(meshes: Meshes): World {
+  const root = new SceneNode('mundo');
+
+  // Suelo y cuadrícula luminosa (da referencia de movimiento mientras no haya texturas).
+  root.add(new SceneNode('suelo', meshes.plane, lit(COLORS.GROUND)));
+  const grid = new SceneNode('cuadricula');
+  const gridMat = glow([0.2, 0.45, 0.6, 1]);
+  for (let c = -GROUND_SIZE / 2; c <= GROUND_SIZE / 2; c += 4) {
+    grid.add(
+      part('linea-x', meshes.box, gridMat, (m) => {
+        mat4.translate(m, m, [0, 0.005, c]);
+        mat4.scale(m, m, [GROUND_SIZE, 0.01, 0.05]);
+      }),
+      part('linea-z', meshes.box, gridMat, (m) => {
+        mat4.translate(m, m, [c, 0.005, 0]);
+        mat4.scale(m, m, [0.05, 0.01, GROUND_SIZE]);
+      }),
+    );
+  }
+  root.add(grid);
+
+  const tankMaterial = lit(TANK_COLORS[0]);
+  const tankParts = buildTank(meshes, tankMaterial);
+  root.add(tankParts.tank);
+
+  const enemies = ENEMY_POSITIONS.map((p) => buildEnemy(meshes, p));
+  root.add(...enemies.map((e) => e.root));
+
+  const targets = TARGET_POSITIONS.map((p) =>
+    part('objetivo', meshes.sphere, lit(COLORS.TARGET), (m) => {
+      mat4.translate(m, m, p);
+      mat4.scale(m, m, [TARGET_RADIUS, TARGET_RADIUS, TARGET_RADIUS]);
+    }),
+  );
+  root.add(...targets);
+
+  // La bala y la vista previa cuelgan de la raíz: su matriz local ya está en coordenadas de mundo.
+  const bullet = new SceneNode('bala', meshes.sphere, glow(COLORS.BULLET));
+  const previewDots = Array.from(
+    { length: PREVIEW_POINTS_COUNT },
+    () => new SceneNode('trayectoria', meshes.sphere, lit(COLORS.PREVIEW)),
+  );
+  root.add(bullet, ...previewDots);
+
+  return { root, ...tankParts, bullet, previewDots, targets, enemies, tankMaterial };
+}
+
+// ---------------------------------------------------------------------------
+// Simulación
+
+
+/** Caja de colisión de cada torreta enemiga (su base cilíndrica envuelta en una AABB). */
+const enemyBoxes: AABB[] = ENEMY_POSITIONS.map((p) =>
+  aabbFromCenter([p[0], p[1] + ENEMY_BASE_HEIGHT / 2, p[2]], [ENEMY_BASE_RADIUS, ENEMY_BASE_HEIGHT / 2, ENEMY_BASE_RADIUS]),
+);
+const aliveEnemyBoxes = () => enemyBoxes.filter((_, i) => state.enemiesAlive[i]);
+
+/** Vector "hacia adelante" (-Z local) para un rumbo en radianes. */
+const forwardOf = (yaw: number): Vec3 => [-Math.sin(yaw), 0, -Math.cos(yaw)];
+
+/** Diferencia angular en (-π, π]: para girar siempre por el camino más corto. */
+function angleDelta(from: number, to: number): number {
+  let d = (to - from) % (2 * Math.PI);
+  if (d > Math.PI) d -= 2 * Math.PI;
+  if (d <= -Math.PI) d += 2 * Math.PI;
+  return d;
+}
+
+function moveTank(dt: number): void {
+  state.tankYaw += input.turn * TANK_TURN_SPEED_DEG * DEG * dt;
+  const f = forwardOf(state.tankYaw);
+  state.tankX += f[0] * input.move * TANK_SPEED * dt;
+  state.tankZ += f[2] * input.move * TANK_SPEED * dt;
+
+  // Colisión con las torretas enemigas: la AABB del tanque es alta en y para que el empuje sea siempre en x o z.
+  for (const box of aliveEnemyBoxes()) {
+    const tankBox = aabbFromCenter([state.tankX, 0, state.tankZ], [TANK_HALF_EXTENT, 10, TANK_HALF_EXTENT]);
+    const [hit, push] = intersectAABB(tankBox, box);
+    if (hit) {
+      state.tankX += push[0];
+      state.tankZ += push[2];
+    }
+  }
+  state.tankX = clamp(state.tankX, -ARENA_LIMIT, ARENA_LIMIT);
+  state.tankZ = clamp(state.tankZ, -ARENA_LIMIT, ARENA_LIMIT);
+}
+
 function applyInput(dt: number): void {
   if (input.reset) {
     resetGame();
     return;
   }
+  if (input.nextCamera) state.camera = ((state.camera + 1) % 3) as CameraMode;
+  if (input.nextColor) state.colorIndex = (state.colorIndex + 1) % TANK_COLORS.length;
   if (input.selectPower !== null) state.powerLevel = input.selectPower;
-  if (input.cyclePower) state.powerLevel = ((state.powerLevel % 3) + 1) as PowerLevel; // 1 -> 2 -> 3 -> 1
- 
-  // Disparo: solo si no hay otra bala en el aire.
-  if (input.fire && state.flight === null) {
-    state.flight = createFlight(state.turretX, state.elevationDeg, state.powerLevel);
-  }
- 
-  state.turretX = clamp(state.turretX + input.move * TURRET_SPEED * dt, -TURRET_X_LIMIT, TURRET_X_LIMIT);
+  if (input.cyclePower) state.powerLevel = ((state.powerLevel % 3) + 1) as PowerLevel;
+
+  moveTank(dt);
+  state.turretYaw += input.turretTurn * TURRET_TURN_SPEED_DEG * DEG * dt;
   state.elevationDeg = clamp(
     state.elevationDeg + input.tilt * ELEVATION_SPEED_DEG * dt,
     ELEVATION_MIN_DEG,
     ELEVATION_MAX_DEG,
   );
 }
- 
-// Loop phase 2, parte B: simulación del proyectil con paso de tiempo FIJO.
+
+/** Las torretas enemigas giran hacia el tanque con una velocidad máxima. */
+function aimEnemies(dt: number): void {
+  ENEMY_POSITIONS.forEach((p, i) => {
+    const desired = Math.atan2(-(state.tankX - p[0]), -(state.tankZ - p[2]));
+    const step = ENEMY_TURN_SPEED_DEG * DEG * dt;
+    state.enemyYaw[i] += clamp(angleDelta(state.enemyYaw[i], desired), -step, step);
+  });
+}
+
+/** Origen y dirección del disparo, leídos de la matriz de mundo de la punta del cañón. */
+function muzzleRay(world: World, origin: Vec3, direction: Vec3): void {
+  const m = world.muzzle.world;
+  const dir = vec3.normalize(vec3.create(), [-m[8], -m[9], -m[10]]); // -Z local en coordenadas de mundo
+  direction[0] = dir[0];
+  direction[1] = dir[1];
+  direction[2] = dir[2];
+  origin[0] = m[12] + dir[0] * BULLET_RADIUS;
+  origin[1] = m[13] + dir[1] * BULLET_RADIUS;
+  origin[2] = m[14] + dir[2] * BULLET_RADIUS;
+}
+
 let accumulator = 0;
 const ballPosition: Vec3 = [0, 0, 0];
- 
-function stepProjectile(): void {
+
+function stepProjectile(world: World): void {
   const flight = state.flight;
   if (flight === null) return;
- 
   flight.time += SIM_STEP;
   flightPosition(flight, ballPosition);
- 
-  // Acierto: el objetivo desaparece y el disparo vuelve a estar disponible.
-  for (let i = 0; i < state.targetsAlive.length; i++) {
-    if (state.targetsAlive[i] && hitsTarget(ballPosition, i)) {
+
+  for (let i = 0; i < TARGET_POSITIONS.length; i++) {
+    if (state.targetsAlive[i] && hitsTarget(ballPosition, TARGET_POSITIONS[i])) {
       state.targetsAlive[i] = false;
+      state.score++;
       state.flight = null;
       return;
     }
   }
-  // Suelo: el disparo vuelve a estar disponible.
-  if (touchesGround(ballPosition)) state.flight = null;
-}
- 
-// Loop phase 2, parte C: matrices de modelo (y colores dinámicos) calculadas desde el estado.
-const base = mat4.create();
-const pivot = mat4.create();
- 
-function updateSceneTransforms(scene: Scene): void {
-  const parts = scene.turret;
-  mat4.fromTranslation(base, [state.turretX, GROUND_Y, TURRET_Z]);
- 
-  // Cuerpo: apoyado en el suelo.
-  mat4.translate(parts.body.modelMatrix, base, [0, BODY_SIZE[1] / 2, 0]);
-  mat4.scale(parts.body.modelMatrix, parts.body.modelMatrix, BODY_SIZE);
- 
-  // Indicador de fuerza: el nivel n enciende las n barras inferiores.
-  parts.bars.forEach((bar, i) => {
-    const y = BAR_FIRST_Y + i * (BAR_SIZE[1] + BAR_GAP);
-    const z = BODY_SIZE[2] / 2 + BAR_SIZE[2] / 2; // apoyada sobre la cara +Z, la que mira a la cámara
-    mat4.translate(bar.modelMatrix, base, [0, y, z]);
-    mat4.scale(bar.modelMatrix, bar.modelMatrix, BAR_SIZE);
-    bar.color = COLORS[i < state.powerLevel ? COLOR.BAR_ON : COLOR.BAR_OFF];
-  });
- 
-  // Pivote del cañón.
-  mat4.translate(pivot, base, [0, PIVOT_HEIGHT, 0]);
-  mat4.rotateX(pivot, pivot, state.elevationDeg * DEG_TO_RAD);
- 
-  mat4.scale(parts.dome.modelMatrix, pivot, [DOME_RADIUS, DOME_RADIUS, DOME_RADIUS]);
-  mat4.scale(parts.tube.modelMatrix, pivot, [TUBE_RADIUS, TUBE_RADIUS, TUBE_LENGTH]);
- 
-  if (state.flight !== null) {
-    // En vuelo: la bala ya no depende de la torreta.
-    flightPosition(state.flight, ballPosition);
-    mat4.fromTranslation(parts.bullet.modelMatrix, ballPosition);
-  } else {
-    // En reposo: justo después de la boca del tubo.
-    mat4.translate(parts.bullet.modelMatrix, pivot, [0, 0, -(TUBE_LENGTH + BULLET_RADIUS)]);
-  }
-  mat4.scale(parts.bullet.modelMatrix, parts.bullet.modelMatrix, [BULLET_RADIUS, BULLET_RADIUS, BULLET_RADIUS]);
- 
-// --- TRAYECTORIA (PREVIEW DOTS) ---
-  if (scene.previewDots) {
-    if (state.flight === null) {
-      const points = getTrajectoryPoints(state.turretX, state.elevationDeg, state.powerLevel, scene.previewDots.length);
-      scene.previewDots.forEach((dot, i) => {
-        if (i < points.length) {
-          dot.visible = true;
-          mat4.fromTranslation(dot.modelMatrix, points[i]);
-          mat4.scale(dot.modelMatrix, dot.modelMatrix, [PREVIEW_RADIUS, PREVIEW_RADIUS, PREVIEW_RADIUS]);
-        } else {
-          dot.visible = false;
-        }
-      });
-    } else {
-      scene.previewDots.forEach((dot) => {
-        dot.visible = false;
-      });
+  const box = bulletBox(ballPosition);
+  for (let i = 0; i < ENEMY_POSITIONS.length; i++) {
+    if (!state.enemiesAlive[i]) continue;
+    const head = world.enemies[i].head.world;
+    const headHit = hitsTarget(ballPosition, [head[12], head[13], head[14]]);
+    if (headHit || intersectAABB(box, enemyBoxes[i])[0]) {
+      state.enemiesAlive[i] = false;
+      state.score++;
+      state.flight = null;
+      return;
     }
   }
+  const out = Math.abs(ballPosition[0]) > GROUND_SIZE || Math.abs(ballPosition[2]) > GROUND_SIZE;
+  if (touchesGround(ballPosition) || out) state.flight = null;
+}
 
-  // Un objetivo alcanzado deja de dibujarse.
-  scene.targets.forEach((target, i) => {
-    target.visible = state.targetsAlive[i];
+/** Matrices locales que dependen del estado. El orden de cada una es traslación, rotación, escala. */
+function updateLocalTransforms(world: World): void {
+  const hover = HOVER_HEIGHT + HOVER_AMPLITUDE * Math.sin(2 * Math.PI * HOVER_FREQUENCY * state.time);
+  const t = world.tank.local;
+  mat4.fromTranslation(t, [state.tankX, hover, state.tankZ]);
+  mat4.rotateY(t, t, state.tankYaw);
+
+  const r = world.ring.local;
+  mat4.fromZRotation(r, RING_TILT_DEG * DEG);
+  mat4.rotateY(r, r, RING_SPIN_DEG * DEG * state.time); // gira sobre su propio eje inclinado
+
+  const tu = world.turret.local;
+  mat4.fromTranslation(tu, [0, HULL_SIZE[1] / 2, 0]);
+  mat4.rotateY(tu, tu, state.turretYaw);
+
+  const bp = world.barrelPivot.local;
+  mat4.fromTranslation(bp, [0, BARREL_PIVOT_Y, -0.05]);
+  mat4.rotateX(bp, bp, state.elevationDeg * DEG);
+
+  world.tankMaterial.color = TANK_COLORS[state.colorIndex];
+  world.bars.forEach((bar, i) => {
+    bar.material!.color = i < state.powerLevel ? COLORS.BAR_ON : COLORS.BAR_OFF;
+  });
+
+  world.enemies.forEach((enemy, i) => {
+    enemy.root.visible = state.enemiesAlive[i];
+    const h = enemy.head.local;
+    mat4.fromTranslation(h, [0, ENEMY_BASE_HEIGHT + ENEMY_HEAD_RADIUS * 0.6, 0]);
+    mat4.rotateY(h, h, state.enemyYaw[i]);
+    // El cañón enemigo se inclina hacia la altura del tanque según la distancia.
+    const p = ENEMY_POSITIONS[i];
+    const distance = Math.hypot(state.tankX - p[0], state.tankZ - p[2]);
+    const pitch = Math.atan2(HOVER_HEIGHT - (ENEMY_BASE_HEIGHT + 0.4), distance);
+    const b = enemy.barrelPivot.local;
+    mat4.fromTranslation(b, [0, 0.1, 0]);
+    mat4.rotateX(b, b, pitch);
+  });
+  world.targets.forEach((target, i) => (target.visible = state.targetsAlive[i]));
+}
+
+/** La bala y los puntos de la trayectoria dependen de la punta del cañón ya actualizada. */
+function updateProjectileTransforms(world: World): void {
+  const b = world.bullet.local;
+  if (state.flight !== null) {
+    mat4.fromTranslation(b, flightPosition(state.flight, ballPosition));
+    world.bullet.visible = true;
+  } else {
+    mat4.translate(b, world.muzzle.world, [0, 0, -BULLET_RADIUS]);
+    world.bullet.visible = state.camera !== 2; // en primera persona taparía la vista
+  }
+  mat4.scale(b, b, [BULLET_RADIUS, BULLET_RADIUS, BULLET_RADIUS]);
+
+  let points = state.flight === null ? previewPoints(world) : [];
+  if (state.camera === 2) {
+    // En primera persona los puntos pegados a la cámara se verían enormes: se omiten los del primer tramo.
+    const m = world.muzzle.world;
+    points = points.filter((p) => Math.hypot(p[0] - m[12], p[1] - m[13], p[2] - m[14]) > FIRST_PERSON_PREVIEW_SKIP);
+  }
+  world.previewDots.forEach((dot, i) => {
+    dot.visible = i < points.length;
+    if (!dot.visible) return;
+    mat4.fromTranslation(dot.local, points[i]);
+    mat4.scale(dot.local, dot.local, [PREVIEW_RADIUS, PREVIEW_RADIUS, PREVIEW_RADIUS]);
   });
 }
- 
-function update(dt: number, scene: Scene): void {
+
+function previewPoints(world: World): Vec3[] {
+  const origin: Vec3 = [0, 0, 0];
+  const direction: Vec3 = [0, 0, 0];
+  muzzleRay(world, origin, direction);
+  return trajectoryPoints(createFlight(origin, direction, state.powerLevel), PREVIEW_POINTS_COUNT, aliveEnemyBoxes());
+}
+
+function update(dt: number, world: World): void {
+  state.time += dt;
   applyInput(dt);
+  aimEnemies(dt);
+  updateLocalTransforms(world);
+  updateWorldMatrices(world.root); // la punta del cañón ya tiene su posición de este frame
+
+  if (input.fire && state.flight === null) {
+    const origin: Vec3 = [0, 0, 0];
+    const direction: Vec3 = [0, 0, 0];
+    muzzleRay(world, origin, direction);
+    state.flight = createFlight(origin, direction, state.powerLevel);
+  }
   accumulator += dt;
   while (accumulator >= SIM_STEP) {
     accumulator -= SIM_STEP;
-    stepProjectile();
+    stepProjectile(world);
   }
-  updateSceneTransforms(scene);
+  updateProjectileTransforms(world);
+  updateWorldMatrices(world.root);
 }
- 
-// Loop phase 3. Renderizado de la escena según las matrices de modelo calculadas en update().
+
+// Cámaras
+const view = mat4.create();
+
+function updateCamera(ff: FF, world: World): void {
+  const x = state.tankX;
+  const z = state.tankZ;
+  if (state.camera === 0) {
+    // Tercera persona: detrás del tanque, en la dirección en la que apunta la torreta.
+    const f = forwardOf(state.tankYaw + state.turretYaw);
+    const eye: Vec3 = [x - f[0] * THIRD_PERSON_DISTANCE, THIRD_PERSON_HEIGHT, z - f[2] * THIRD_PERSON_DISTANCE];
+    const center: Vec3 = [x + f[0] * 2, HOVER_HEIGHT + 0.5, z + f[2] * 2];
+    mat4.lookAt(view, eye, center, [0, 1, 0]);
+  } else if (state.camera === 1) {
+    // Vista cenital: encima del tanque mirando hacia abajo, con el norte (-Z) siempre arriba de la pantalla.
+    mat4.lookAt(view, [x, TOP_DOWN_HEIGHT, z], [x, 0, z], [0, 0, -1]);
+  } else {
+    // Primera persona: desde la punta del cañón, mirando a lo largo del tubo. "Arriba" es el +Y del cañón.
+    const m = world.muzzle.world;
+    const eye: Vec3 = [m[12], m[13], m[14]];
+    const center: Vec3 = [eye[0] - m[8], eye[1] - m[9], eye[2] - m[10]];
+    mat4.lookAt(view, eye, center, [m[4], m[5], m[6]]);
+  }
+  ff.setViewMatrix(view);
+}
+
+// Render
 const normalMatrix = mat3.create();
- 
-function render(gl: WebGL2RenderingContext, ff: FF, objects: SceneObject[]): void {
+const drawList: SceneNode[] = [];
+
+function render(gl: WebGL2RenderingContext, ff: FF, world: World): void {
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
- 
-  ff.enable(LIGHTING);
-  let lit = true; // para cambiar el interruptor de FF solo cuando el objeto lo requiere
- 
-  for (const object of objects) {
-    if (!object.visible) continue;
-    const color = object.color;
-    if (object.unlit) {
-      // Sin iluminación, FF usa el color genérico del vértice (ff.setColor): color plano, siempre igual de visible.
-      if (lit) {
-        ff.disable(LIGHTING);
-        lit = false;
-      }
-      ff.setColor(color);
+  updateCamera(ff, world);
+
+  for (const node of collectDrawables(world.root, drawList)) {
+    const material = node.material!;
+    if (material.lit) {
+      ff.enable(LIGHTING);
+      ff.setMaterial({ ambient: material.color, diffuse: material.color });
     } else {
-      if (!lit) {
-        ff.enable(LIGHTING);
-        lit = true;
-      }
-      ff.setMaterial({ ambient: color, diffuse: color }); // specular stays at the FF default (0)
+      ff.disable(LIGHTING); // sin iluminación FF usa el color genérico del vértice: color plano
+      ff.setColor(material.color);
     }
-    ff.setModelMatrix(object.modelMatrix);
-    // FF needs the normal matrix for lit normals: setModelMatrix does not update it.
-    ff.setNormalMatrix(mat3.normalFromMat4(normalMatrix, object.modelMatrix));
-    gl.bindVertexArray(object.vao);
-    ff.drawElements(gl.TRIANGLES, object.indexCount, gl.UNSIGNED_SHORT, 0);
+    ff.setModelMatrix(node.world);
+    ff.setNormalMatrix(mat3.normalFromMat4(normalMatrix, node.world));
+    gl.bindVertexArray(node.mesh!.vao);
+    ff.drawElements(gl.TRIANGLES, node.mesh!.indexCount, gl.UNSIGNED_SHORT, 0);
   }
+  gl.bindVertexArray(null);
 }
- 
-function createObject(
-  vao: WebGLVertexArrayObject,
-  indexCount: number,
-  colorIndex: number,
-  unlit = false,
-): SceneObject {
-  return { vao, indexCount, modelMatrix: mat4.create(), color: COLORS[colorIndex], visible: true, unlit };
-}
- 
+
+// Arranque
 function run(canvas: HTMLCanvasElement): void {
   const gl = getContext(canvas);
   const ff = createFixedFunction(gl, { debug: true });
-  // 1. Crear buffers para el suelo
-  const groundVertices = createVertexBuffer(gl, GROUND_VERTICES);
-  const groundIndices = createIndexBuffer(gl, GROUND_INDICES);
-  const groundVAO = createVAO(gl, groundVertices, groundIndices);
-  // 2. Crear buffers para el cubo (cuerpo de la torreta y barras del indicador)
-  const cubeVertices = createVertexBuffer(gl, CUBE_VERTICES);
-  const cubeIndices = createIndexBuffer(gl, CUBE_INDICES);
-  const cubeVAO = createVAO(gl, cubeVertices, cubeIndices);
-  // 3. Crear geometría de esfera de radio 1: el tamaño real se da con scale en cada objeto
-  const sphereData = createSphereData(1, 24, 24);
-  const sphereVertices = createVertexBuffer(gl, sphereData.vertices);
-  const sphereIndices = createIndexBuffer(gl, sphereData.indices);
-  const sphereVAO = createVAO(gl, sphereVertices, sphereIndices);
-  // 4. Crear geometría de cilindro (tubo del cañón), radio 1 y largo 1: se da tamaño con scale
-  const cylinderData = createCylinderData(24);
-  const cylinderVertices = createVertexBuffer(gl, cylinderData.vertices);
-  const cylinderIndices = createIndexBuffer(gl, cylinderData.indices);
-  const cylinderVAO = createVAO(gl, cylinderVertices, cylinderIndices);
   setupState(gl, canvas);
-  setupScene(ff);
+  setupLighting(ff);
   setupInput();
- 
-  const sphereCount = sphereData.indices.length;
- 
-  // Suelo: queda con la matriz identidad (sus vértices ya están en coordenadas de mundo).
-  const ground = createObject(groundVAO, GROUND_INDICES.length, COLOR.GROUND);
- 
-  // Torreta: sus matrices las calcula update() cada frame.
-  const turret: TurretParts = {
-    body: createObject(cubeVAO, CUBE_INDICES.length, COLOR.TURRET),
-    dome: createObject(sphereVAO, sphereCount, COLOR.TURRET),
-    tube: createObject(cylinderVAO, cylinderData.indices.length, COLOR.TURRET),
-    bullet: createObject(sphereVAO, sphereCount, COLOR.BULLET),
-    // Tres barras sin iluminación; update() decide cuáles se ven encendidas (verde claro) o apagadas (verde oscuro).
-    bars: Array.from({ length: BAR_COUNT }, () => createObject(cubeVAO, CUBE_INDICES.length, COLOR.BAR_OFF, true)),
+
+  const meshes: Meshes = {
+    box: createMesh(gl, createBoxData()),
+    wedge: createMesh(gl, createWedgeData()),
+    sphere: createMesh(gl, createSphereData(1, 24, 24)),
+    cylinder: createMesh(gl, createCylinderData(24)),
+    plane: createMesh(gl, createPlaneData(GROUND_SIZE)),
+    ring: createMesh(gl, createTriangleRingData(RING_OUTER, RING_INNER, RING_THICKNESS)),
   };
+  const world = buildWorld(meshes);
 
-   // Crear una serie de esferas pequeñas para la trayectoria
-  const previewDots = Array.from({ length: PREVIEW_POINTS_COUNT }, () => 
-  createObject(sphereVAO, sphereCount, COLOR.PREVIEW, false)
-  );
-
-  // Objetivos: fijos, así que su matriz se calcula una sola vez (update() solo cambia su visibilidad).
-  const targets = TARGET_POSITIONS.map((position) => {
-    const target = createObject(sphereVAO, sphereCount, COLOR.TARGET);
-    mat4.translate(target.modelMatrix, target.modelMatrix, position);
-    mat4.scale(target.modelMatrix, target.modelMatrix, [TARGET_RADIUS, TARGET_RADIUS, TARGET_RADIUS]);
-    return target;
-  });
- 
-  const scene: Scene = { turret, targets, previewDots };
-  const sceneObjects: SceneObject[] = [
-    ground,
-    turret.body,
-    turret.dome,
-    turret.tube,
-    turret.bullet,
-    ...turret.bars,
-    ...targets,
-    ...previewDots,
-  ];
- 
-  let last: number | null = null; // set by the first frame, so dt starts at 0
+  let last: number | null = null;
   function frame(now: number): void {
     if (last === null) last = now;
-    // rAF pauses in hidden tabs. On return, (now - last) would be huge, so cap dt.
-    const dt = Math.min((now - last) / 1000, MAX_DT);
+    const dt = Math.min((now - last) / 1000, MAX_DT); // rAF se pausa en pestañas ocultas: limitar dt
     last = now;
     processInput();
-    update(dt, scene);
-    render(gl, ff, sceneObjects); // Renderizamos todos los objetos de la escena
+    update(dt, world);
+    render(gl, ff, world);
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
 }
- 
-// Page scaffolding: create the canvas and start the game.
+
 const canvas = document.createElement('canvas');
 document.getElementById('stage')!.append(canvas);
 run(canvas);
