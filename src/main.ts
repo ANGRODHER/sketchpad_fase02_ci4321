@@ -4,9 +4,6 @@ import { mat3, mat4, vec3 } from 'gl-matrix';
 import { ATTRIB, createFixedFunction, LIGHTING } from './vendor/ff/ff';
 import {
   ARENA_LIMIT,
-  BAR_COUNT,
-  BAR_GAP,
-  BAR_SIZE,
   BARREL_LENGTH,
   BARREL_PIVOT_Y,
   BARREL_RADIUS,
@@ -39,11 +36,15 @@ import {
   NOSE_LENGTH,
   PREVIEW_POINTS_COUNT,
   PREVIEW_RADIUS,
+  RING_COUNTER_SPIN,
   RING_INNER,
+  RING_LAG,
   RING_OUTER,
-  RING_SPIN_DEG,
+  RING_RESPONSE,
   RING_THICKNESS,
-  RING_TILT_DEG,
+  RING_TILT_MAX_DEG,
+  RING_TILT_PER_SPEED_DEG,
+  RING_TILT_PER_TURN_DEG,
   SIM_STEP,
   STRIDE_BYTES,
   TANK_COLORS,
@@ -65,7 +66,8 @@ import {
 import type { RGBA } from './constants';
 import { createSphereData } from './spheres';
 import { createCylinderData } from './cylinders';
-import { createBoxData, createPlaneData, createTriangleRingData, createWedgeData } from './meshes';
+import { createBoxData, createPlaneData, createQuadData, createTriangleRingData, createWedgeData } from './meshes';
+import { Hud } from './hud';
 import type { MeshData } from './meshes';
 import { SceneNode, collectDrawables, updateWorldMatrices } from './scene';
 import type { Material, Mesh } from './scene';
@@ -88,8 +90,10 @@ const DEG = Math.PI / 180;
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 
-
+// ---------------------------------------------------------------------------
 // WebGL: contexto, mallas (VAO) y estado fijo
+// ---------------------------------------------------------------------------
+
 function getContext(canvas: HTMLCanvasElement): WebGL2RenderingContext {
   const gl = canvas.getContext('webgl2');
   if (!gl) throw new Error('WebGL2 is not available.');
@@ -123,18 +127,32 @@ function setupState(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement): void
   gl.enable(gl.CULL_FACE);
 }
 
+/** Proyección en perspectiva de la escena 3D (la interfaz usa su propia proyección ortográfica). */
+const projection = mat4.perspective(mat4.create(), FOV, CANVAS_WIDTH / CANVAS_HEIGHT, NEAR, FAR);
+
 function setupLighting(ff: FF): void {
   ff.setGlobalAmbient([0.3, 0.3, 0.35, 1]);
   ff.setLight(0, { position: [1, 1.5, 0.7, 0], diffuse: [1, 1, 1, 1] });
   ff.enableLight(0);
-  const projection = mat4.perspective(mat4.create(), FOV, CANVAS_WIDTH / CANVAS_HEIGHT, NEAR, FAR);
   ff.setProjectionMatrix(projection);
 }
 
-
+// ---------------------------------------------------------------------------
 // Estado del juego
+// ---------------------------------------------------------------------------
+
 /** 0 = tercera persona, 1 = cenital, 2 = primera persona. La tecla C las recorre en ese orden. */
 type CameraMode = 0 | 1 | 2;
+const CAMERA_NAMES = ['TERCERA PERSONA', 'CENITAL', 'PRIMERA PERSONA'] as const;
+const MAX_SCORE = TARGET_POSITIONS.length + ENEMY_POSITIONS.length;
+
+/**
+ * Estado del anillo triangular, en coordenadas locales del tanque. Se suaviza hacia un objetivo que depende
+ * de la velocidad del tanque, así se retrasa al arrancar y vuelve solo al centro al frenar.
+ */
+const ring = { spin: 0, offsetX: 0, offsetZ: 0, tiltX: 0, tiltZ: 0 };
+/** Velocidad del tanque en sus ejes locales (unidades/s) y de giro (radianes/s), medidas en moveTank. */
+const tankMotion = { velLocalX: 0, velLocalZ: 0, yawRate: 0 };
 
 const state = {
   tankX: TANK_START[0],
@@ -165,9 +183,14 @@ function resetGame(): void {
   state.enemiesAlive = ENEMY_POSITIONS.map(() => true);
   state.enemyYaw = ENEMY_POSITIONS.map(() => 0);
   state.score = 0;
+  Object.assign(ring, { spin: 0, offsetX: 0, offsetZ: 0, tiltX: 0, tiltZ: 0 });
+  Object.assign(tankMotion, { velLocalX: 0, velLocalZ: 0, yawRate: 0 });
 }
 
+// ---------------------------------------------------------------------------
 // Entrada: teclas sostenidas (keysDown) y pulsaciones de un frame (keysPressed), por KeyboardEvent.code
+// ---------------------------------------------------------------------------
+
 const keysDown = new Set<string>();
 const keysPressed = new Set<string>();
 const PREVENT_DEFAULT_KEYS = new Set(['Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
@@ -184,6 +207,7 @@ function setupInput(): void {
   window.addEventListener('blur', () => keysDown.clear());
 }
 
+/** Lo que el jugador quiere hacer en este frame, ya interpretado. */
 const input = {
   move: 0, // W +1 avanza, S -1 retrocede
   turn: 0, // A +1 gira a la izquierda, D -1 a la derecha
@@ -215,15 +239,18 @@ function processInput(): void {
   else input.selectPower = null;
   keysPressed.clear();
 }
+
+// ---------------------------------------------------------------------------
 // Árbol de escena
+// ---------------------------------------------------------------------------
+
 interface World {
   root: SceneNode;
   tank: SceneNode; // raíz del tanque: posición, flotación y rumbo
-  ring: SceneNode; // anillo triangular: inclinación + giro continuo
+  ring: SceneNode; // anillo triangular: desplazamiento, inclinación y giro por inercia
   turret: SceneNode; // gira con ← →
   barrelPivot: SceneNode; // sube y baja con ↑ ↓
   muzzle: SceneNode; // punta del cañón: origen del disparo y de la cámara en primera persona
-  bars: SceneNode[];
   bullet: SceneNode;
   previewDots: SceneNode[];
   targets: SceneNode[];
@@ -274,17 +301,8 @@ function buildTank(meshes: Meshes, tankMaterial: Material) {
       );
     }
   }
-  // Indicador de fuerza en la cara trasera (+Z) del casco.
-  const bars = Array.from({ length: BAR_COUNT }, (_, i) =>
-    part('barra', meshes.box, glow(COLORS.BAR_OFF), (m) => {
-      const y = -hh / 2 + 0.07 + i * (BAR_SIZE[1] + BAR_GAP);
-      mat4.translate(m, m, [0, y, hl / 2 + BAR_SIZE[2] / 2]);
-      mat4.scale(m, m, BAR_SIZE);
-    }),
-  );
-  hull.add(...bars);
 
-  // Anillo triangular: su matriz local se recalcula cada frame (inclinación fija * giro).
+  // Anillo triangular horizontal: su matriz local se recalcula cada frame según el movimiento del tanque.
   const ring = new SceneNode('anillo').add(
     new SceneNode('anillo-malla', meshes.ring, glow(COLORS.RING)),
   );
@@ -315,7 +333,7 @@ function buildTank(meshes: Meshes, tankMaterial: Material) {
   );
 
   const tank = new SceneNode('tanque').add(hull, ring, turret);
-  return { tank, ring, turret, barrelPivot, muzzle, bars };
+  return { tank, ring, turret, barrelPivot, muzzle };
 }
 
 function buildEnemy(meshes: Meshes, position: readonly [number, number, number]) {
@@ -408,7 +426,7 @@ function buildWorld(meshes: Meshes): World {
 
 // ---------------------------------------------------------------------------
 // Simulación
-
+// ---------------------------------------------------------------------------
 
 /** Caja de colisión de cada torreta enemiga (su base cilíndrica envuelta en una AABB). */
 const enemyBoxes: AABB[] = ENEMY_POSITIONS.map((p) =>
@@ -428,7 +446,10 @@ function angleDelta(from: number, to: number): number {
 }
 
 function moveTank(dt: number): void {
-  state.tankYaw += input.turn * TANK_TURN_SPEED_DEG * DEG * dt;
+  const startX = state.tankX;
+  const startZ = state.tankZ;
+  const yawRate = input.turn * TANK_TURN_SPEED_DEG * DEG;
+  state.tankYaw += yawRate * dt;
   const f = forwardOf(state.tankYaw);
   state.tankX += f[0] * input.move * TANK_SPEED * dt;
   state.tankZ += f[2] * input.move * TANK_SPEED * dt;
@@ -444,6 +465,41 @@ function moveTank(dt: number): void {
   }
   state.tankX = clamp(state.tankX, -ARENA_LIMIT, ARENA_LIMIT);
   state.tankZ = clamp(state.tankZ, -ARENA_LIMIT, ARENA_LIMIT);
+
+  // Velocidad real (incluye choques y bordes), pasada del mundo a los ejes locales del tanque: rotación por -yaw.
+  if (dt > 0) {
+    const vx = (state.tankX - startX) / dt;
+    const vz = (state.tankZ - startZ) / dt;
+    const c = Math.cos(state.tankYaw);
+    const s = Math.sin(state.tankYaw);
+    tankMotion.velLocalX = c * vx - s * vz;
+    tankMotion.velLocalZ = s * vx + c * vz; // negativa al avanzar (el frente es -Z)
+    tankMotion.yawRate = yawRate;
+  }
+}
+
+/**
+ * Inercia del anillo. Objetivos: desplazamiento opuesto a la velocidad local, inclinación opuesta al empuje
+ * y giro opuesto al del tanque. El desplazamiento y la inclinación se acercan a su objetivo con un suavizado
+ * exponencial (independiente de los FPS); sin movimiento el objetivo es 0 y el anillo vuelve al centro.
+ */
+function updateRing(dt: number): void {
+  ring.spin -= RING_COUNTER_SPIN * tankMotion.yawRate * dt;
+  const k = 1 - Math.exp(-RING_RESPONSE * dt);
+  const maxTilt = RING_TILT_MAX_DEG * DEG;
+  const targetX = -tankMotion.velLocalX * RING_LAG;
+  const targetZ = -tankMotion.velLocalZ * RING_LAG;
+  // Al avanzar (-Z) el frente del anillo se levanta; al girar se inclina hacia afuera de la curva.
+  const targetTiltX = clamp(-tankMotion.velLocalZ * RING_TILT_PER_SPEED_DEG * DEG, -maxTilt, maxTilt);
+  const targetTiltZ = clamp(
+    (-tankMotion.yawRate / DEG) * RING_TILT_PER_TURN_DEG * DEG + tankMotion.velLocalX * RING_TILT_PER_SPEED_DEG * DEG,
+    -maxTilt,
+    maxTilt,
+  );
+  ring.offsetX += (targetX - ring.offsetX) * k;
+  ring.offsetZ += (targetZ - ring.offsetZ) * k;
+  ring.tiltX += (targetTiltX - ring.tiltX) * k;
+  ring.tiltZ += (targetTiltZ - ring.tiltZ) * k;
 }
 
 function applyInput(dt: number): void {
@@ -457,6 +513,7 @@ function applyInput(dt: number): void {
   if (input.cyclePower) state.powerLevel = ((state.powerLevel % 3) + 1) as PowerLevel;
 
   moveTank(dt);
+  updateRing(dt);
   state.turretYaw += input.turretTurn * TURRET_TURN_SPEED_DEG * DEG * dt;
   state.elevationDeg = clamp(
     state.elevationDeg + input.tilt * ELEVATION_SPEED_DEG * dt,
@@ -526,9 +583,12 @@ function updateLocalTransforms(world: World): void {
   mat4.fromTranslation(t, [state.tankX, hover, state.tankZ]);
   mat4.rotateY(t, t, state.tankYaw);
 
+  // Anillo: traslación (retraso por inercia), inclinaciones y al final el giro sobre su eje vertical.
   const r = world.ring.local;
-  mat4.fromZRotation(r, RING_TILT_DEG * DEG);
-  mat4.rotateY(r, r, RING_SPIN_DEG * DEG * state.time); // gira sobre su propio eje inclinado
+  mat4.fromTranslation(r, [ring.offsetX, 0, ring.offsetZ]);
+  mat4.rotateX(r, r, ring.tiltX);
+  mat4.rotateZ(r, r, ring.tiltZ);
+  mat4.rotateY(r, r, ring.spin);
 
   const tu = world.turret.local;
   mat4.fromTranslation(tu, [0, HULL_SIZE[1] / 2, 0]);
@@ -539,9 +599,6 @@ function updateLocalTransforms(world: World): void {
   mat4.rotateX(bp, bp, state.elevationDeg * DEG);
 
   world.tankMaterial.color = TANK_COLORS[state.colorIndex];
-  world.bars.forEach((bar, i) => {
-    bar.material!.color = i < state.powerLevel ? COLORS.BAR_ON : COLORS.BAR_OFF;
-  });
 
   world.enemies.forEach((enemy, i) => {
     enemy.root.visible = state.enemiesAlive[i];
@@ -614,7 +671,10 @@ function update(dt: number, world: World): void {
   updateWorldMatrices(world.root);
 }
 
+// ---------------------------------------------------------------------------
 // Cámaras
+// ---------------------------------------------------------------------------
+
 const view = mat4.create();
 
 function updateCamera(ff: FF, world: World): void {
@@ -639,11 +699,14 @@ function updateCamera(ff: FF, world: World): void {
   ff.setViewMatrix(view);
 }
 
+// ---------------------------------------------------------------------------
 // Render
+// ---------------------------------------------------------------------------
+
 const normalMatrix = mat3.create();
 const drawList: SceneNode[] = [];
 
-function render(gl: WebGL2RenderingContext, ff: FF, world: World): void {
+function render(gl: WebGL2RenderingContext, ff: FF, world: World, hud: Hud): void {
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   updateCamera(ff, world);
 
@@ -662,9 +725,22 @@ function render(gl: WebGL2RenderingContext, ff: FF, world: World): void {
     ff.drawElements(gl.TRIANGLES, node.mesh!.indexCount, gl.UNSIGNED_SHORT, 0);
   }
   gl.bindVertexArray(null);
+
+  // Segunda pasada: la interfaz 2D con la cámara ortográfica, sin borrar lo dibujado.
+  hud.update({
+    cameraName: CAMERA_NAMES[state.camera],
+    score: state.score,
+    maxScore: MAX_SCORE,
+    powerLevel: state.powerLevel,
+    showCrosshair: state.camera === 2,
+  });
+  hud.render(ff, projection);
 }
 
+// ---------------------------------------------------------------------------
 // Arranque
+// ---------------------------------------------------------------------------
+
 function run(canvas: HTMLCanvasElement): void {
   const gl = getContext(canvas);
   const ff = createFixedFunction(gl, { debug: true });
@@ -681,6 +757,7 @@ function run(canvas: HTMLCanvasElement): void {
     ring: createMesh(gl, createTriangleRingData(RING_OUTER, RING_INNER, RING_THICKNESS)),
   };
   const world = buildWorld(meshes);
+  const hud = new Hud(gl, createMesh(gl, createQuadData(false)));
 
   let last: number | null = null;
   function frame(now: number): void {
@@ -689,7 +766,7 @@ function run(canvas: HTMLCanvasElement): void {
     last = now;
     processInput();
     update(dt, world);
-    render(gl, ff, world);
+    render(gl, ff, world, hud);
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
