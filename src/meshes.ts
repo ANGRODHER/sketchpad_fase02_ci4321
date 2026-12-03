@@ -95,7 +95,15 @@ export function createQuadData(center: boolean): MeshData {
 /** Billboard: cuadrado de ancho 1 y alto 1 con la base en y = 0, centrado en x, normal +Z. */
 export function createBillboardData(): MeshData {
   const b = new MeshBuilder();
-  b.addQuad([-0.5, 0, 0], [0.5, 0, 0], [0.5, 1, 0], [-0.5, 1, 0], [0, 0, 1]);
+  const a: V3 = [-0.5, 0, 0];
+  const pB: V3 = [0.5, 0, 0];
+  const c: V3 = [0.5, 1, 0];
+  const d: V3 = [-0.5, 1, 0];
+  const n: V3 = [0, 0, 1];
+
+  // Dos triángulos con UV de (0, 0) a (1, 1)
+  b.addTri(a, pB, c, n, [0, 0], [1, 0], [1, 1]);
+  b.addTri(a, c, d, n, [0, 0], [1, 1], [0, 1]);
   return b.build();
 }
 
@@ -108,9 +116,16 @@ export function createPlaneData(size: number): MeshData {
 }
 
 /** Cara del skybox: cuadrado en z = -0.5 que mira hacia el centro (+Z). Las 6 caras se obtienen rotándolo. */
-export function createSkyFaceData(): MeshData {
+export function createSkyFaceData(repeat: number): MeshData {
   const b = new MeshBuilder();
-  b.addQuad([-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5], [0, 0, 1]);
+  const a: V3 = [-0.5, -0.5, -0.5];
+  const pB: V3 = [0.5, -0.5, -0.5];
+  const c: V3 = [0.5, 0.5, -0.5];
+  const d: V3 = [-0.5, 0.5, -0.5];
+  const n: V3 = [0, 0, 1];
+  // Si usas addQuad fijo (0..1), puedes armar dos triángulos con addTri pasando uvA..uvC escalados por `repeat`.
+  b.addTri(a, pB, c, n, [0, 0], [repeat, 0], [repeat, repeat]);
+  b.addTri(a, c, d, n, [0, 0], [repeat, repeat], [0, repeat]);
   return b.build();
 }
 

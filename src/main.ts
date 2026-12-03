@@ -1,7 +1,7 @@
 // Fase 2: tanque flotante futurista con árbol de escena jerárquico, movimiento completo y tres cámaras.
 import './style.css';
 import { mat3, mat4, vec3 } from 'gl-matrix';
-import { ATTRIB, createFixedFunction, LIGHTING } from './vendor/ff/ff';
+import { ATTRIB, createFixedFunction, LIGHTING, TEXTURE_2D, TEXTURE_UNIT } from './vendor/ff/ff';
 import {
   ARENA_LIMIT,
   BARREL_LENGTH,
@@ -46,6 +46,8 @@ import {
   RING_TILT_PER_SPEED_DEG,
   RING_TILT_PER_TURN_DEG,
   SIM_STEP,
+  SKYBOX_SIZE,
+  SKY_REPEAT,
   STRIDE_BYTES,
   TANK_COLORS,
   TANK_HALF_EXTENT,
@@ -66,7 +68,7 @@ import {
 import type { RGBA } from './constants';
 import { createSphereData } from './spheres';
 import { createCylinderData } from './cylinders';
-import { createBoxData, createPlaneData, createQuadData, createTriangleRingData, createWedgeData } from './meshes';
+import { createBoxData, createBillboardData, createSkyFaceData, createPlaneData, createQuadData, createTriangleRingData, createWedgeData } from './meshes';
 import { Hud } from './hud';
 import type { MeshData } from './meshes';
 import { SceneNode, collectDrawables, updateWorldMatrices } from './scene';
@@ -82,6 +84,26 @@ import {
   trajectoryPoints,
 } from './physics';
 import type { AABB, Flight, PowerLevel, Vec3 } from './physics';
+import { loadImage, createTextureFromImage } from './textures';
+import skyboxUrl from './textures/skybox.png?url';
+import tankTextureUrl from './textures/tank.png?url';
+import evilTowerUrl from './textures/evil_tower.png?url';
+import evilTower2Url from './textures/evil_tower2.png?url';
+import evilRootsUrl from './textures/evil_roots.png?url';
+import evilRoots2Url from './textures/evil_roots2.png?url';
+import floor1Url from './textures/floor1.png?url';
+import floor2Url from './textures/floor2.png?url';
+import floor3Url from './textures/floor3.png?url';
+import floor4Url from './textures/floor4.png?url';
+import evilMeetsOrderUrl from './textures/evil_meets_order.png?url';
+import tree1Url from './textures/tree1.png?url';
+import tree2Url from './textures/tree2.png?url';
+import flowerGood1Url from './textures/flower_good1.png?url';
+import flowerGood2Url from './textures/flower_good2.png?url';
+import flowerGood3Url from './textures/flower_good3.png?url';
+import flowerBad1Url from './textures/flower_bad1.png?url';
+import flowerBad2Url from './textures/flower_bad2.png?url';
+import flowerBad3Url from './textures/flower_bad3.png?url';
 
 type FF = ReturnType<typeof createFixedFunction>;
 
@@ -256,6 +278,24 @@ interface World {
   targets: SceneNode[];
   enemies: { root: SceneNode; head: SceneNode; barrelPivot: SceneNode }[];
   tankMaterial: Material;
+  skybox: SceneNode;
+  billboards: BillboardEntry[];
+}
+
+interface BillboardEntry {
+  node: SceneNode;
+  x: number;
+  z: number;
+  scaleX: number;
+  scaleY: number;
+}
+
+interface BillboardSpec {
+  x: number;
+  z: number;
+  texture: WebGLTexture;
+  scaleX: number;
+  scaleY: number;
 }
 
 interface Meshes {
@@ -265,6 +305,30 @@ interface Meshes {
   cylinder: Mesh;
   plane: Mesh;
   ring: Mesh;
+  skyFace: Mesh;
+  billboard: Mesh;
+}
+
+interface Textures {
+  sky: WebGLTexture;
+  tank: WebGLTexture;
+  floor1?: WebGLTexture;
+  floor2?: WebGLTexture;
+  floor3?: WebGLTexture;
+  floor4?: WebGLTexture;
+  evilMeetsOrder: WebGLTexture;
+  evilRoots: WebGLTexture;
+  evilRoots2: WebGLTexture;
+  evilTower: WebGLTexture;
+  evilTower2: WebGLTexture;
+  tree1: WebGLTexture;
+  tree2: WebGLTexture;
+  flowerGood1: WebGLTexture;
+  flowerGood2: WebGLTexture;
+  flowerGood3: WebGLTexture;
+  flowerBad1: WebGLTexture;
+  flowerBad2: WebGLTexture;
+  flowerBad3: WebGLTexture;
 }
 
 const lit = (color: RGBA): Material => ({ color, texture: null, lit: true });
@@ -275,6 +339,28 @@ function part(name: string, mesh: Mesh, material: Material, build: (m: mat4) => 
   const node = new SceneNode(name, mesh, material);
   build(node.local);
   return node;
+}
+
+function buildSkybox(skyFaceMesh: Mesh, skyTexture: WebGLTexture): SceneNode {
+  const skyMat: Material = { color: [1, 1, 1, 1], texture: skyTexture, lit: false };
+  // Orden: +X, -X, +Y, -Y, +Z, -Z
+  const rotations: readonly ((m: mat4) => void)[] = [
+    (m) => mat4.rotateY(m, m, -Math.PI / 2), // +X
+    (m) => mat4.rotateY(m, m, Math.PI / 2),  // -X
+    (m) => mat4.rotateX(m, m, Math.PI / 2),  // +Y
+    (m) => mat4.rotateX(m, m, -Math.PI / 2), // -Y
+    () => {},                               // -Z base
+    (m) => mat4.rotateY(m, m, Math.PI),     // +Z
+  ];
+
+  const skybox = new SceneNode('skybox');
+  rotations.forEach((rot, idx) => {
+    const face = new SceneNode(`sky-cara-${idx}`, skyFaceMesh, skyMat);
+    mat4.scale(face.local, face.local, [SKYBOX_SIZE, SKYBOX_SIZE, SKYBOX_SIZE]);
+    rot(face.local);
+    skybox.add(face);
+  });
+  return skybox;
 }
 
 function buildTank(meshes: Meshes, tankMaterial: Material) {
@@ -336,8 +422,13 @@ function buildTank(meshes: Meshes, tankMaterial: Material) {
   return { tank, ring, turret, barrelPivot, muzzle };
 }
 
-function buildEnemy(meshes: Meshes, position: readonly [number, number, number]) {
-  const body = lit(COLORS.ENEMY);
+function buildEnemy(meshes: Meshes, textures: Textures, position: readonly [number, number, number], index: number) {
+  const baseTex = index % 2 === 0 ? textures.evilRoots : textures.evilRoots2;
+  const bodyTex = index % 2 === 0 ? textures.evilTower : textures.evilTower2;
+
+  // Color blanco [1, 1, 1, 1] con lit: true para que la luz ilumine la textura sin oscurecerla en exceso
+  const baseMat: Material = { color: [1, 1, 1, 1], texture: baseTex, lit: true, uvRepeat: [6, 3] };
+  const bodyMat: Material = { color: [1, 1, 1, 1], texture: bodyTex, lit: true, uvRepeat: [4, 4] };
   const dark = lit(COLORS.DARK_METAL);
   const glowMat = glow(COLORS.ENEMY_GLOW);
 
@@ -351,7 +442,7 @@ function buildEnemy(meshes: Meshes, position: readonly [number, number, number])
     }),
   );
   const head = new SceneNode('enemigo-cabeza').add(
-    part('enemigo-cabeza-malla', meshes.sphere, body, (m) =>
+    part('enemigo-cabeza-malla', meshes.sphere, bodyMat, (m) =>
       mat4.scale(m, m, [ENEMY_HEAD_RADIUS, ENEMY_HEAD_RADIUS * 0.8, ENEMY_HEAD_RADIUS]),
     ),
     part('enemigo-ojo', meshes.sphere, glowMat, (m) => {
@@ -361,7 +452,7 @@ function buildEnemy(meshes: Meshes, position: readonly [number, number, number])
     barrelPivot,
   );
   const root = new SceneNode('torreta-enemiga').add(
-    part('enemigo-base', meshes.cylinder, body, (m) => {
+    part('enemigo-base', meshes.cylinder, baseMat, (m) => {
       mat4.rotateX(m, m, Math.PI / 2);
       mat4.scale(m, m, [ENEMY_BASE_RADIUS, ENEMY_BASE_RADIUS, ENEMY_BASE_HEIGHT]);
     }),
@@ -377,11 +468,20 @@ function buildEnemy(meshes: Meshes, position: readonly [number, number, number])
   return { root, head, barrelPivot };
 }
 
-function buildWorld(meshes: Meshes): World {
+function buildWorld(meshes: Meshes, textures: Textures): World {
   const root = new SceneNode('mundo');
 
-  // Suelo y cuadrícula luminosa (da referencia de movimiento mientras no haya texturas).
-  root.add(new SceneNode('suelo', meshes.plane, lit(COLORS.GROUND)));
+  const skybox = buildSkybox(meshes.skyFace, textures.sky);
+  root.add(skybox);
+
+  const floorMat: Material = {
+  color: [1, 1, 1, 1],
+  texture: textures.floor1 ?? null,
+  lit: true,
+  uvRepeat: [32, 32],
+  };
+
+  root.add(new SceneNode('suelo', meshes.plane, floorMat));
   const grid = new SceneNode('cuadricula');
   const gridMat = glow([0.2, 0.45, 0.6, 1]);
   for (let c = -GROUND_SIZE / 2; c <= GROUND_SIZE / 2; c += 4) {
@@ -398,11 +498,88 @@ function buildWorld(meshes: Meshes): World {
   }
   root.add(grid);
 
-  const tankMaterial = lit(TANK_COLORS[0]);
+  const billboards: BillboardEntry[] = [];
+
+  const billboardSpecs: BillboardSpec[] = [
+    // Árboles
+    { x: 6, z: 6, texture: textures.tree1, scaleX: 2.2, scaleY: 3.0 },
+    { x: -10, z: 8, texture: textures.tree2, scaleX: 2.4, scaleY: 3.2 },
+    { x: 12, z: -11, texture: textures.tree2, scaleX: 2.1, scaleY: 2.9 },
+    { x: -13, z: -9, texture: textures.tree1, scaleX: 2.3, scaleY: 3.1 },
+
+    // Flores (más bajas y compactas que los árboles)
+    { x: 3, z: 9, texture: textures.flowerGood1, scaleX: 1.0, scaleY: 1.0 },
+    { x: -5, z: 5, texture: textures.flowerGood2, scaleX: 1.0, scaleY: 1.0 },
+    { x: 8, z: 2, texture: textures.flowerGood3, scaleX: 1.0, scaleY: 1.0 },
+    { x: -8, z: -3, texture: textures.flowerBad1, scaleX: 1.0, scaleY: 1.0 },
+    { x: 4, z: -8, texture: textures.flowerBad2, scaleX: 1.0, scaleY: 1.0 },
+    { x: -3, z: -12, texture: textures.flowerBad3, scaleX: 1.0, scaleY: 1.0 },
+  ];
+
+  billboardSpecs.forEach((spec, idx) => {
+    const mat: Material = {
+      color: [1, 1, 1, 1],
+      texture: spec.texture,
+      lit: false,
+      transparent: true,
+    };
+    const node = part(`billboard-${idx}`, meshes.billboard, mat, (m) => {
+      mat4.translate(m, m, [spec.x, 0.01, spec.z]);
+      mat4.scale(m, m, [spec.scaleX, spec.scaleY, 1]);
+    });
+    root.add(node);
+    billboards.push({
+      node,
+      x: spec.x,
+      z: spec.z,
+      scaleX: spec.scaleX,
+      scaleY: spec.scaleY,
+    });
+  });
+
+  const mat: Material = {
+  color: [1, 1, 1, 1],
+  texture: textures.tree1 ?? null,
+  lit: false,
+  transparent: true,
+  };
+  const x = 6;
+  const z = 6;
+  const node = part(`billboard-${0}`, meshes.billboard, mat, (m) => {
+    mat4.translate(m, m, [x, 0.01, z]);
+  mat4.scale(m, m, [2.2, 3.0, 1]);
+  });
+  root.add(node);
+  billboards.push({ node, x, z, scaleX: 2.2, scaleY: 3.0 });
+
+  const transitionMat: Material = {
+  color: [1, 1, 1, 1],
+  texture: textures.evilMeetsOrder ?? null,
+  lit: true,
+  uvRepeat: [2, 2],
+  };
+
+  for (const [idx, pos] of ENEMY_POSITIONS.entries()) {
+    const transitionPatch = part(`transicion-torre-${idx}`, meshes.box, transitionMat, (m) => {
+      mat4.translate(m, m, [pos[0], 0.008, pos[2]]);
+      mat4.rotateY(m, m, Math.PI);
+      mat4.scale(m, m, [4.5, 0.01, 4.5]);
+    });
+    root.add(transitionPatch);
+  }
+
+  const tankMaterial: Material = {
+  color: TANK_COLORS[0],
+  texture: textures.tank,
+  lit: true,
+  uvRepeat: [2, 2],
+  transparent: true,
+  };
+  
   const tankParts = buildTank(meshes, tankMaterial);
   root.add(tankParts.tank);
 
-  const enemies = ENEMY_POSITIONS.map((p) => buildEnemy(meshes, p));
+  const enemies = ENEMY_POSITIONS.map((p, i) => buildEnemy(meshes, textures, p, i));
   root.add(...enemies.map((e) => e.root));
 
   const targets = TARGET_POSITIONS.map((p) =>
@@ -421,7 +598,7 @@ function buildWorld(meshes: Meshes): World {
   );
   root.add(bullet, ...previewDots);
 
-  return { root, ...tankParts, bullet, previewDots, targets, enemies, tankMaterial };
+  return { root, skybox, billboards, ...tankParts, bullet, previewDots, targets, enemies, tankMaterial };
 }
 
 // ---------------------------------------------------------------------------
@@ -705,28 +882,107 @@ function updateCamera(ff: FF, world: World): void {
 
 const normalMatrix = mat3.create();
 const drawList: SceneNode[] = [];
+const texMatrix = mat3.create();
+
+const skyDrawList: SceneNode[] = [];
+
+function renderSkybox(gl: WebGL2RenderingContext, ff: FF, skybox: SceneNode): void {
+  // Centra el skybox en la posición actual del tanque (o de la cámara) para no acercarse a sus bordes.
+  mat4.fromTranslation(skybox.local, [state.tankX, 0, state.tankZ]);
+  updateWorldMatrices(skybox);
+
+  gl.depthMask(false);
+  ff.disable(LIGHTING);
+  ff.enable(TEXTURE_2D);
+  ff.setTextureMatrix(mat3.create());
+  console.log(ff.getState().matrices.texture);
+  gl.activeTexture(gl.TEXTURE0 + TEXTURE_UNIT);
+
+  for (const node of collectDrawables(skybox, skyDrawList)) {
+    const material = node.material!;
+    gl.bindTexture(gl.TEXTURE_2D, material.texture);
+    ff.setColor(material.color);
+    ff.setModelMatrix(node.world);
+    ff.setNormalMatrix(mat3.normalFromMat4(normalMatrix, node.world));
+    gl.bindVertexArray(node.mesh!.vao);
+    ff.drawElements(gl.TRIANGLES, node.mesh!.indexCount, gl.UNSIGNED_SHORT, 0);
+  }
+
+  gl.bindVertexArray(null);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  ff.disable(TEXTURE_2D);
+  gl.depthMask(true);
+}
 
 function render(gl: WebGL2RenderingContext, ff: FF, world: World, hud: Hud): void {
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   updateCamera(ff, world);
 
-  for (const node of collectDrawables(world.root, drawList)) {
+  renderSkybox(gl, ff, world.skybox);
+
+  ff.setTextureMatrix(mat3.create());
+  gl.activeTexture(gl.TEXTURE0 + TEXTURE_UNIT);
+
+for (const node of collectDrawables(world.root, drawList)) {
     const material = node.material!;
+
+    const isBillboard = node.name.startsWith('billboard-');
+    if (isBillboard) {
+      gl.disable(gl.CULL_FACE);
+    } else {
+      gl.enable(gl.CULL_FACE);
+    }
+    if (material.texture) {
+      ff.enable(TEXTURE_2D);
+      gl.bindTexture(gl.TEXTURE_2D, material.texture);
+    } else {
+      ff.disable(TEXTURE_2D);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+    }
+
     if (material.lit) {
       ff.enable(LIGHTING);
       ff.setMaterial({ ambient: material.color, diffuse: material.color });
     } else {
-      ff.disable(LIGHTING); // sin iluminación FF usa el color genérico del vértice: color plano
+      ff.disable(LIGHTING);
       ff.setColor(material.color);
     }
+    if (material.transparent) {
+      gl.enable(gl.BLEND);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    } else {
+      gl.disable(gl.BLEND);
+    }
+
+    if (material.uvRepeat) {
+      mat3.fromScaling(texMatrix, material.uvRepeat);
+      ff.setTextureMatrix(texMatrix);
+    } else {
+      ff.setTextureMatrix(mat3.identity(texMatrix));
+    }
+
     ff.setModelMatrix(node.world);
     ff.setNormalMatrix(mat3.normalFromMat4(normalMatrix, node.world));
     gl.bindVertexArray(node.mesh!.vao);
     ff.drawElements(gl.TRIANGLES, node.mesh!.indexCount, gl.UNSIGNED_SHORT, 0);
   }
   gl.bindVertexArray(null);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  ff.disable(TEXTURE_2D);
 
-  // Segunda pasada: la interfaz 2D con la cámara ortográfica, sin borrar lo dibujado.
+  for (const b of world.billboards) {
+    const dx = state.tankX - b.x;
+    const dz = state.tankZ - b.z;
+    const yaw = Math.atan2(dx, dz);
+
+    mat4.identity(b.node.local);
+    mat4.translate(b.node.local, b.node.local, [b.x, 0.01, b.z]);
+    mat4.rotateY(b.node.local, b.node.local, yaw);
+    mat4.scale(b.node.local, b.node.local, [b.scaleX, b.scaleY, 1]);
+    updateWorldMatrices(b.node);
+  }
+
+  // 3. Interfaz 2D encima
   hud.update({
     cameraName: CAMERA_NAMES[state.camera],
     score: state.score,
@@ -741,12 +997,54 @@ function render(gl: WebGL2RenderingContext, ff: FF, world: World, hud: Hud): voi
 // Arranque
 // ---------------------------------------------------------------------------
 
-function run(canvas: HTMLCanvasElement): void {
+async function run(canvas: HTMLCanvasElement): Promise<void> {
   const gl = getContext(canvas);
   const ff = createFixedFunction(gl, { debug: true });
   setupState(gl, canvas);
   setupLighting(ff);
   setupInput();
+
+  const skyImage = await loadImage(skyboxUrl);  // Carga de skybox
+  const tankImage = await loadImage(tankTextureUrl);  // Carga de textura del tanque
+  const [evilTowerImg, evilTower2Img, evilRootsImg, evilRoots2Img] = await Promise.all([  // Carga de texturas de enemigos
+  loadImage(evilTowerUrl),
+  loadImage(evilTower2Url),
+  loadImage(evilRootsUrl),
+  loadImage(evilRoots2Url),
+  ]);
+  const [floor1Img, transitionImg] = await Promise.all([  // Carga de texturas de suelo y transición
+  loadImage(floor2Url),
+  loadImage(evilMeetsOrderUrl),
+  ]);
+  const [tree1Img, tree2Img, flowerGood1Img, flowerGood2Img, flowerGood3Img, flowerBad1Img, flowerBad2Img, flowerBad3Img] = await Promise.all([ // Carga de texturas de árboles y flores
+  loadImage(tree1Url),
+  loadImage(tree2Url),
+  loadImage(flowerGood1Url),
+  loadImage(flowerGood2Url),
+  loadImage(flowerGood3Url),
+  loadImage(flowerBad1Url),
+  loadImage(flowerBad2Url),
+  loadImage(flowerBad3Url),
+  ]);
+
+  const textures: Textures = {
+    sky: createTextureFromImage(gl, skyImage, { nearest: true, flipY: false, repeat: true }),
+    tank: createTextureFromImage(gl, tankImage, { nearest: true, repeat: true, flipY: false }),
+    evilTower: createTextureFromImage(gl, evilTowerImg, { nearest: true, repeat: true, flipY: false }),
+    evilTower2: createTextureFromImage(gl, evilTower2Img, { nearest: true, repeat: true, flipY: false }),
+    evilRoots: createTextureFromImage(gl, evilRootsImg, { nearest: true, repeat: true, flipY: false }),
+    evilRoots2: createTextureFromImage(gl, evilRoots2Img, { nearest: true, repeat: true, flipY: false }),
+    floor1: createTextureFromImage(gl, floor1Img, { nearest: true, repeat: true, flipY: false }),
+    evilMeetsOrder: createTextureFromImage(gl, transitionImg, { nearest: true, repeat: true, flipY: false }),
+    tree1: createTextureFromImage(gl, tree1Img, { nearest: true, flipY: true, repeat: false }),
+    tree2: createTextureFromImage(gl, tree2Img, { nearest: true, flipY: true, repeat: false }),
+    flowerGood1: createTextureFromImage(gl, flowerGood1Img, { nearest: true, flipY: true, repeat: false }),
+    flowerGood2: createTextureFromImage(gl, flowerGood2Img, { nearest: true, flipY: true, repeat: false }),
+    flowerGood3: createTextureFromImage(gl, flowerGood3Img, { nearest: true, flipY: true, repeat: false }),
+    flowerBad1: createTextureFromImage(gl, flowerBad1Img, { nearest: true, flipY: true, repeat: false }),
+    flowerBad2: createTextureFromImage(gl, flowerBad2Img, { nearest: true, flipY: true, repeat: false }),
+    flowerBad3: createTextureFromImage(gl, flowerBad3Img, { nearest: true, flipY: true, repeat: false }),
+  };
 
   const meshes: Meshes = {
     box: createMesh(gl, createBoxData()),
@@ -755,14 +1053,16 @@ function run(canvas: HTMLCanvasElement): void {
     cylinder: createMesh(gl, createCylinderData(24)),
     plane: createMesh(gl, createPlaneData(GROUND_SIZE)),
     ring: createMesh(gl, createTriangleRingData(RING_OUTER, RING_INNER, RING_THICKNESS)),
+    skyFace: createMesh(gl, createSkyFaceData(SKY_REPEAT)),
+    billboard: createMesh(gl, createBillboardData()),
   };
-  const world = buildWorld(meshes);
+  const world = buildWorld(meshes, textures);
   const hud = new Hud(gl, createMesh(gl, createQuadData(false)));
 
   let last: number | null = null;
   function frame(now: number): void {
     if (last === null) last = now;
-    const dt = Math.min((now - last) / 1000, MAX_DT); // rAF se pausa en pestañas ocultas: limitar dt
+    const dt = Math.min((now - last) / 1000, MAX_DT);
     last = now;
     processInput();
     update(dt, world);
@@ -774,4 +1074,4 @@ function run(canvas: HTMLCanvasElement): void {
 
 const canvas = document.createElement('canvas');
 document.getElementById('stage')!.append(canvas);
-run(canvas);
+void run(canvas);

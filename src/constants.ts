@@ -5,6 +5,9 @@ export type Vec3c = readonly [number, number, number];
 
 /** Color de fondo (provisional hasta tener skybox): azul noche #141a33. */
 export const CLEAR_COLOR: RGBA = [0x14 / 255, 0x1a / 255, 0x33 / 255, 1];
+/** Skybox: 6 caras de 512x512, en el orden +X, -X, +Y, -Y, +Z, -Z. Se dibuja con UNPACK_FLIP_Y = false.*/
+export const SKYBOX_SIZE = 120;
+export const SKY_REPEAT = 6; // cuántas veces se repite la textura del cielo en cada cara del skybox
 
 /** Tamaño del buffer de dibujo, 4:3. El CSS escala el canvas; el buffer queda fijo. */
 export const CANVAS_WIDTH = 1024;
@@ -38,7 +41,7 @@ export const COLORS = {
   ENEMY_GLOW: [1.0, 0.3, 0.2, 1],
   TARGET: [1.0, 0.55, 0.1, 1],
   BULLET: [1.0, 1.0, 0.6, 1],
-  PREVIEW: [0.85, 0.85, 0.85, 1],
+  PREVIEW: [0, 0, 0, 1],
   BAR_OFF: [0.1, 0.22, 0.28, 0.9],
   BAR_ON: [0.3, 0.95, 1.0, 1],
 } as const satisfies Record<string, RGBA>;

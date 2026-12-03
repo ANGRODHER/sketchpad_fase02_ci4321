@@ -32,6 +32,45 @@ export function createTexture(gl: WebGL2RenderingContext, pixels: Pixels, option
   return texture;
 }
 
+export interface ImageTextureOptions extends TextureOptions {
+  flipY?: boolean;
+}
+
+export function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error(`No se pudo cargar la textura: ${src}`));
+    img.src = src;
+  });
+}
+
+export function createTextureFromImage(gl: WebGL2RenderingContext, image: TexImageSource, options: ImageTextureOptions = {}): WebGLTexture {
+  const texture = gl.createTexture()!;
+  const prevFlipY = gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, options.flipY ?? false);
+
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+
+  const wrap = options.repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+
+  if (options.nearest) {
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  } else {
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  }
+
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, prevFlipY);
+  return texture;
+}
+
 // ---------------------------------------------------------------------------
 // Utilidades: ruido de valor con semilla, repetible (tileable) para que las texturas no tengan costuras.
 // ---------------------------------------------------------------------------
