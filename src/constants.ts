@@ -135,8 +135,8 @@ export const GRAVITY = 5.0;
 /** Rapidez de salida para los niveles de fuerza 1, 2 y 3. */
 export const LAUNCH_SPEEDS: readonly [number, number, number] = [6.0, 8.0, 10.0];
 export const BULLET_RADIUS = 0.12;
-export const PREVIEW_POINTS_COUNT = 30;
-export const PREVIEW_RADIUS = 0.03;
+export const PREVIEW_POINTS_COUNT = 40;
+export const PREVIEW_RADIUS = 0.015;
 export const SIM_STEP = 1 / 120;
 
 // ---------------------------------------------------------------------------
