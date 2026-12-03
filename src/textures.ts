@@ -1,4 +1,4 @@
-// Texturas procedurales: cada función llena un arreglo RGBA en código (sin imágenes externas)
+// Texturas procedurales: cada función llena un arreglo RGBA en código 
 // y createTexture lo sube a la GPU. La fila 0 del arreglo es v = 0 (abajo), como lee WebGL sin UNPACK_FLIP_Y.
 import { mat4, vec3 } from 'gl-matrix';
 

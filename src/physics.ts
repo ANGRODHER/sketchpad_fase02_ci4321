@@ -47,10 +47,7 @@ export function touchesGround(position: Vec3): boolean {
   return position[1] <= GROUND_Y + BULLET_RADIUS;
 }
 
-// ---------------------------------------------------------------------------
 // AABB: caja alineada a los ejes, descrita por sus esquinas mínima y máxima.
-// ---------------------------------------------------------------------------
-
 export interface AABB {
   min: Vec3;
   max: Vec3;
