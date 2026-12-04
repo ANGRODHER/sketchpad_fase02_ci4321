@@ -25,6 +25,7 @@ import {
   ENEMY_TURN_SPEED_DEG,
   FAR,
   FIRST_PERSON_PREVIEW_SKIP,
+  FLOOR_REPEAT,
   FOV,
   GROUND_SIZE,
   HOVER_AMPLITUDE,
@@ -85,17 +86,14 @@ import {
 } from './physics';
 import type { AABB, Flight, PowerLevel, Vec3 } from './physics';
 import { loadImage, createTextureFromImage } from './textures';
-import skyboxUrl from './textures/skybox.png?url';
+import skyboxUrl from './textures/skybox_bright.png?url';
 import tankTextureUrl from './textures/tank.png?url';
 import evilTowerUrl from './textures/evil_tower.png?url';
 import evilTower2Url from './textures/evil_tower2.png?url';
 import evilRootsUrl from './textures/evil_roots.png?url';
 import evilRoots2Url from './textures/evil_roots2.png?url';
-import floor1Url from './textures/floor1.png?url';
-import floor2Url from './textures/floor2.png?url';
-import floor3Url from './textures/floor3.png?url';
-import floor4Url from './textures/floor4.png?url';
-import evilMeetsOrderUrl from './textures/evil_meets_order.png?url';
+import floorAlienUrl from './textures/floor_alien.png?url';
+import corruptedFloorUrl from './textures/corruption.png';
 import tree1Url from './textures/tree1.png?url';
 import tree2Url from './textures/tree2.png?url';
 import flowerGood1Url from './textures/flower_good1.png?url';
@@ -312,11 +310,8 @@ interface Meshes {
 interface Textures {
   sky: WebGLTexture;
   tank: WebGLTexture;
-  floor1?: WebGLTexture;
-  floor2?: WebGLTexture;
-  floor3?: WebGLTexture;
-  floor4?: WebGLTexture;
-  evilMeetsOrder: WebGLTexture;
+  floor1: WebGLTexture;
+  corruption1: WebGLTexture;
   evilRoots: WebGLTexture;
   evilRoots2: WebGLTexture;
   evilTower: WebGLTexture;
@@ -477,8 +472,8 @@ function buildWorld(meshes: Meshes, textures: Textures): World {
   const floorMat: Material = {
   color: [1, 1, 1, 1],
   texture: textures.floor1 ?? null,
-  lit: true,
-  uvRepeat: [32, 32],
+  lit: false,
+  uvRepeat: [FLOOR_REPEAT, FLOOR_REPEAT],
   };
 
   root.add(new SceneNode('suelo', meshes.plane, floorMat));
@@ -554,9 +549,8 @@ function buildWorld(meshes: Meshes, textures: Textures): World {
 
   const transitionMat: Material = {
   color: [1, 1, 1, 1],
-  texture: textures.evilMeetsOrder ?? null,
-  lit: true,
-  uvRepeat: [2, 2],
+  texture: textures.corruption1 ?? null,
+  lit: false,
   };
 
   for (const [idx, pos] of ENEMY_POSITIONS.entries()) {
@@ -926,6 +920,18 @@ function render(gl: WebGL2RenderingContext, ff: FF, world: World, hud: Hud): voi
 for (const node of collectDrawables(world.root, drawList)) {
     const material = node.material!;
 
+    for (const b of world.billboards) {
+      const dx = state.tankX - b.x;
+      const dz = state.tankZ - b.z;
+      const yaw = Math.atan2(dx, dz);
+
+      mat4.identity(b.node.local);
+      mat4.translate(b.node.local, b.node.local, [b.x, 0.01, b.z]);
+      mat4.rotateY(b.node.local, b.node.local, yaw);
+      mat4.scale(b.node.local, b.node.local, [b.scaleX, b.scaleY, 1]);
+      updateWorldMatrices(b.node);
+    }
+
     const isBillboard = node.name.startsWith('billboard-');
     if (isBillboard) {
       gl.disable(gl.CULL_FACE);
@@ -970,17 +976,6 @@ for (const node of collectDrawables(world.root, drawList)) {
   gl.bindTexture(gl.TEXTURE_2D, null);
   ff.disable(TEXTURE_2D);
 
-  for (const b of world.billboards) {
-    const dx = state.tankX - b.x;
-    const dz = state.tankZ - b.z;
-    const yaw = Math.atan2(dx, dz);
-
-    mat4.identity(b.node.local);
-    mat4.translate(b.node.local, b.node.local, [b.x, 0.01, b.z]);
-    mat4.rotateY(b.node.local, b.node.local, yaw);
-    mat4.scale(b.node.local, b.node.local, [b.scaleX, b.scaleY, 1]);
-    updateWorldMatrices(b.node);
-  }
 
   // 3. Interfaz 2D encima
   hud.update({
@@ -1012,9 +1007,9 @@ async function run(canvas: HTMLCanvasElement): Promise<void> {
   loadImage(evilRootsUrl),
   loadImage(evilRoots2Url),
   ]);
-  const [floor1Img, transitionImg] = await Promise.all([  // Carga de texturas de suelo y transición
-  loadImage(floor2Url),
-  loadImage(evilMeetsOrderUrl),
+  const [floor1Img, transitionImg] = await Promise.all([  // Carga de texturas de suelos
+  loadImage(floorAlienUrl),
+  loadImage(corruptedFloorUrl),
   ]);
   const [tree1Img, tree2Img, flowerGood1Img, flowerGood2Img, flowerGood3Img, flowerBad1Img, flowerBad2Img, flowerBad3Img] = await Promise.all([ // Carga de texturas de árboles y flores
   loadImage(tree1Url),
@@ -1035,7 +1030,7 @@ async function run(canvas: HTMLCanvasElement): Promise<void> {
     evilRoots: createTextureFromImage(gl, evilRootsImg, { nearest: true, repeat: true, flipY: false }),
     evilRoots2: createTextureFromImage(gl, evilRoots2Img, { nearest: true, repeat: true, flipY: false }),
     floor1: createTextureFromImage(gl, floor1Img, { nearest: true, repeat: true, flipY: false }),
-    evilMeetsOrder: createTextureFromImage(gl, transitionImg, { nearest: true, repeat: true, flipY: false }),
+    corruption1: createTextureFromImage(gl, transitionImg, { nearest: true, repeat: true, flipY: false }),
     tree1: createTextureFromImage(gl, tree1Img, { nearest: true, flipY: true, repeat: false }),
     tree2: createTextureFromImage(gl, tree2Img, { nearest: true, flipY: true, repeat: false }),
     flowerGood1: createTextureFromImage(gl, flowerGood1Img, { nearest: true, flipY: true, repeat: false }),
