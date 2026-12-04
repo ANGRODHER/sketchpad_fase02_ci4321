@@ -532,21 +532,6 @@ function buildWorld(meshes: Meshes, textures: Textures): World {
     });
   });
 
-  const mat: Material = {
-  color: [1, 1, 1, 1],
-  texture: textures.tree1 ?? null,
-  lit: false,
-  transparent: true,
-  };
-  const x = 6;
-  const z = 6;
-  const node = part(`billboard-${0}`, meshes.billboard, mat, (m) => {
-    mat4.translate(m, m, [x, 0.01, z]);
-  mat4.scale(m, m, [2.2, 3.0, 1]);
-  });
-  root.add(node);
-  billboards.push({ node, x, z, scaleX: 2.2, scaleY: 3.0 });
-
   const transitionMat: Material = {
   color: [1, 1, 1, 1],
   texture: textures.corruption1 ?? null,
@@ -889,7 +874,7 @@ function renderSkybox(gl: WebGL2RenderingContext, ff: FF, skybox: SceneNode): vo
   ff.disable(LIGHTING);
   ff.enable(TEXTURE_2D);
   ff.setTextureMatrix(mat3.create());
-  console.log(ff.getState().matrices.texture);
+  // console.log(ff.getState().matrices.texture);
   gl.activeTexture(gl.TEXTURE0 + TEXTURE_UNIT);
 
   for (const node of collectDrawables(skybox, skyDrawList)) {
@@ -908,6 +893,53 @@ function renderSkybox(gl: WebGL2RenderingContext, ff: FF, skybox: SceneNode): vo
   gl.depthMask(true);
 }
 
+const opaqueList: SceneNode[] = [];
+const billboardList: SceneNode[] = [];
+
+/** Coordenada z del nodo en espacio de cámara: más negativa = más lejos. */
+function viewDepth(node: SceneNode): number {
+  const w = node.world;
+  return view[2] * w[12] + view[6] * w[13] + view[10] * w[14] + view[14];
+}
+
+/** Dibuja un nodo con su material (textura, iluminación, transparencia y repetición de UV). */
+function drawNode(gl: WebGL2RenderingContext, ff: FF, node: SceneNode): void {
+  const material = node.material!;
+  if (material.texture) {
+    ff.enable(TEXTURE_2D);
+    gl.bindTexture(gl.TEXTURE_2D, material.texture);
+  } else {
+    ff.disable(TEXTURE_2D);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  if (material.lit) {
+    ff.enable(LIGHTING);
+    ff.setMaterial({ ambient: material.color, diffuse: material.color });
+  } else {
+    ff.disable(LIGHTING);
+    ff.setColor(material.color);
+  }
+  if (material.transparent) {
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  } else {
+    gl.disable(gl.BLEND);
+  }
+
+  if (material.uvRepeat) {
+    mat3.fromScaling(texMatrix, material.uvRepeat);
+    ff.setTextureMatrix(texMatrix);
+  } else {
+    ff.setTextureMatrix(mat3.identity(texMatrix));
+  }
+
+  ff.setModelMatrix(node.world);
+  ff.setNormalMatrix(mat3.normalFromMat4(normalMatrix, node.world));
+  gl.bindVertexArray(node.mesh!.vao);
+  ff.drawElements(gl.TRIANGLES, node.mesh!.indexCount, gl.UNSIGNED_SHORT, 0);
+}
+
 function render(gl: WebGL2RenderingContext, ff: FF, world: World, hud: Hud): void {
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   updateCamera(ff, world);
@@ -917,61 +949,42 @@ function render(gl: WebGL2RenderingContext, ff: FF, world: World, hud: Hud): voi
   ff.setTextureMatrix(mat3.create());
   gl.activeTexture(gl.TEXTURE0 + TEXTURE_UNIT);
 
-for (const node of collectDrawables(world.root, drawList)) {
-    const material = node.material!;
+  // Orienta los billboards hacia el tanque. Se hace una vez por cuadro, antes de dibujar.
+  for (const b of world.billboards) {
+    const dx = state.tankX - b.x;
+    const dz = state.tankZ - b.z;
+    const yaw = Math.atan2(dx, dz);
 
-    for (const b of world.billboards) {
-      const dx = state.tankX - b.x;
-      const dz = state.tankZ - b.z;
-      const yaw = Math.atan2(dx, dz);
-
-      mat4.identity(b.node.local);
-      mat4.translate(b.node.local, b.node.local, [b.x, 0.01, b.z]);
-      mat4.rotateY(b.node.local, b.node.local, yaw);
-      mat4.scale(b.node.local, b.node.local, [b.scaleX, b.scaleY, 1]);
-      updateWorldMatrices(b.node);
-    }
-
-    const isBillboard = node.name.startsWith('billboard-');
-    if (isBillboard) {
-      gl.disable(gl.CULL_FACE);
-    } else {
-      gl.enable(gl.CULL_FACE);
-    }
-    if (material.texture) {
-      ff.enable(TEXTURE_2D);
-      gl.bindTexture(gl.TEXTURE_2D, material.texture);
-    } else {
-      ff.disable(TEXTURE_2D);
-      gl.bindTexture(gl.TEXTURE_2D, null);
-    }
-
-    if (material.lit) {
-      ff.enable(LIGHTING);
-      ff.setMaterial({ ambient: material.color, diffuse: material.color });
-    } else {
-      ff.disable(LIGHTING);
-      ff.setColor(material.color);
-    }
-    if (material.transparent) {
-      gl.enable(gl.BLEND);
-      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    } else {
-      gl.disable(gl.BLEND);
-    }
-
-    if (material.uvRepeat) {
-      mat3.fromScaling(texMatrix, material.uvRepeat);
-      ff.setTextureMatrix(texMatrix);
-    } else {
-      ff.setTextureMatrix(mat3.identity(texMatrix));
-    }
-
-    ff.setModelMatrix(node.world);
-    ff.setNormalMatrix(mat3.normalFromMat4(normalMatrix, node.world));
-    gl.bindVertexArray(node.mesh!.vao);
-    ff.drawElements(gl.TRIANGLES, node.mesh!.indexCount, gl.UNSIGNED_SHORT, 0);
+    mat4.identity(b.node.local);
+    mat4.translate(b.node.local, b.node.local, [b.x, 0.01, b.z]);
+    mat4.rotateY(b.node.local, b.node.local, yaw);
+    mat4.scale(b.node.local, b.node.local, [b.scaleX, b.scaleY, 1]);
+    updateWorldMatrices(b.node);
   }
+
+  // Separa los billboards del resto. El shader de FF no descarta píxeles por alfa, así que
+  // los píxeles transparentes del PNG igual escriben en el depth buffer y tapan lo que se
+  // dibuje después. Por eso: 1) todo lo demás primero, 2) billboards al final.
+  opaqueList.length = 0;
+  billboardList.length = 0;
+  for (const node of collectDrawables(world.root, drawList)) {
+    (node.name.startsWith('billboard-') ? billboardList : opaqueList).push(node);
+  }
+
+  // 1. Objetos normales: con escritura de profundidad.
+  gl.enable(gl.CULL_FACE);
+  for (const node of opaqueList) drawNode(gl, ff, node);
+
+  // 2. Billboards: de atrás hacia adelante (según la cámara), con mezcla alfa y SIN escribir
+  //    profundidad. Siguen haciendo depth test, así que un objeto delante los tapa bien.
+  billboardList.sort((a, b) => viewDepth(a) - viewDepth(b));
+  gl.disable(gl.CULL_FACE);
+  gl.depthMask(false);
+  for (const node of billboardList) drawNode(gl, ff, node);
+  gl.depthMask(true);
+  gl.enable(gl.CULL_FACE);
+  gl.disable(gl.BLEND);
+
   gl.bindVertexArray(null);
   gl.bindTexture(gl.TEXTURE_2D, null);
   ff.disable(TEXTURE_2D);

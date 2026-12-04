@@ -42,7 +42,7 @@ export const COLORS = {
   ENEMY_GLOW: [1.0, 0.3, 0.2, 1],
   TARGET: [1.0, 0.55, 0.1, 1],
   BULLET: [1.0, 1.0, 0.6, 1],
-  PREVIEW: [0, 0, 0, 1],
+  PREVIEW: [1, 1, 1, 1],
   BAR_OFF: [0.1, 0.22, 0.28, 0.9],
   BAR_ON: [0.3, 0.95, 1.0, 1],
 } as const satisfies Record<string, RGBA>;
