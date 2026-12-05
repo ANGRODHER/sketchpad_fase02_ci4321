@@ -60,12 +60,6 @@ export function aabbFromCenter(center: readonly number[], half: readonly number[
   };
 }
 
-/**
- * Colisión AABB contra AABB. Dos cajas se tocan si se solapan en los TRES ejes a la vez.
- * Devuelve la tupla (hay colisión, vector de separación). El vector es el desplazamiento más corto
- * que hay que sumarle a la caja a para sacarla de b: se toma el eje con menor solapamiento y
- * el signo según de qué lado de b está el centro de a. Si no hay colisión, el vector es (0, 0, 0).
- */
 export function intersectAABB(a: AABB, b: AABB): [boolean, Vec3] {
   const push: Vec3 = [0, 0, 0];
   let smallest = Infinity;

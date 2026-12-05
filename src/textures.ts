@@ -71,10 +71,8 @@ export function createTextureFromImage(gl: WebGL2RenderingContext, image: TexIma
   return texture;
 }
 
-// ---------------------------------------------------------------------------
-// Utilidades: ruido de valor con semilla, repetible (tileable) para que las texturas no tengan costuras.
-// ---------------------------------------------------------------------------
 
+// Utilidades: ruido de valor con semilla, repetible (tileable) para que las texturas no tengan costuras.
 function hash2(x: number, y: number, seed: number): number {
   let h = (x * 374761393 + y * 668265263 + seed * 2147483647) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -166,10 +164,8 @@ function generate(
   return { width, height, data };
 }
 
-// ---------------------------------------------------------------------------
-// Texturas de la escena
-// ---------------------------------------------------------------------------
 
+// Texturas de la escena
 /** Pasto con manchas de tierra. Se repite sin costuras. */
 export function grassPixels(): Pixels {
   return generate(256, 256, (u, v) => {
@@ -308,10 +304,8 @@ export function bushPixels(): Pixels {
   return { width: size, height: size, data };
 }
 
-// ---------------------------------------------------------------------------
-// Skybox: 6 caras. Cada texel se convierte en la dirección de mundo que ve, así las caras empatan sin costuras.
-// ---------------------------------------------------------------------------
 
+// Skybox: 6 caras. Cada texel se convierte en la dirección de mundo que ve, así las caras empatan sin costuras.
 /** Rotación de cada cara del skybox. La cara base está en z = -0.5 y mira al centro. Orden: frente, derecha, atrás, izquierda, arriba, abajo. */
 export function skyFaceRotations(): mat4[] {
   const r = (fn: (m: mat4) => void) => {
@@ -373,10 +367,8 @@ export function skyPixels(sunDirection: readonly [number, number, number]): Pixe
   );
 }
 
-// ---------------------------------------------------------------------------
-// Texturas de la interfaz
-// ---------------------------------------------------------------------------
 
+// Texturas de la interfaz
 /** Rectángulo blanco con esquinas redondeadas y borde suave. El color del nodo lo tiñe y le da transparencia. */
 export function panelPixels(): Pixels {
   const size = 64;

@@ -11,7 +11,7 @@ type V2 = readonly [number, number];
 
 /**
  * Constructor de mallas con caras planas. addTri y addQuad reciben la normal hacia afuera y
- * ordenan los vértices para que el triángulo quede antihorario visto desde afuera (necesario para CULL_FACE).
+ * ordenan los vértices para que el triángulo quede antihorario visto desde afuera.
  */
 class MeshBuilder {
   private vertices: number[] = [];
@@ -66,10 +66,6 @@ export function createBoxData(): MeshData {
   return b.build();
 }
 
-/**
- * Cuña (prisma triangular) unitaria: el triángulo de la sección está en el plano yz con vértices
- * (y=0, z=0), (y=0, z=-1) y (y=1, z=0); se extiende en x de -0.5 a 0.5. Es el blindaje frontal inclinado.
- */
 export function createWedgeData(): MeshData {
   const b = new MeshBuilder();
   const h = 0.5;
@@ -123,16 +119,12 @@ export function createSkyFaceData(repeat: number): MeshData {
   const c: V3 = [0.5, 0.5, -0.5];
   const d: V3 = [-0.5, 0.5, -0.5];
   const n: V3 = [0, 0, 1];
-  // Si usas addQuad fijo (0..1), puedes armar dos triángulos con addTri pasando uvA..uvC escalados por `repeat`.
   b.addTri(a, pB, c, n, [0, 0], [repeat, 0], [repeat, repeat]);
   b.addTri(a, c, d, n, [0, 0], [repeat, repeat], [0, repeat]);
   return b.build();
 }
 
-/**
- * Anillo triangular (el "anillo de Saturno" del tanque): un triángulo hueco y plano en el plano xz,
- * con un poco de grosor en y. outer = radio del triángulo exterior, inner = del interior (radio = distancia del centro a un vértice).
- */
+/** Anillo triangular  */
 export function createTriangleRingData(outer: number, inner: number, thickness: number): MeshData {
   const b = new MeshBuilder();
   const h = thickness / 2;
@@ -145,7 +137,7 @@ export function createTriangleRingData(outer: number, inner: number, thickness: 
     // Caras de arriba y de abajo: un trapecio por lado del triángulo.
     b.addQuad(corner(outer, k, h), corner(outer, n, h), corner(inner, n, h), corner(inner, k, h), [0, 1, 0]);
     b.addQuad(corner(outer, k, -h), corner(outer, n, -h), corner(inner, n, -h), corner(inner, k, -h), [0, -1, 0]);
-    // Normal del lado: perpendicular al lado, hacia afuera (dirección al punto medio del lado).
+    // Normal del lado: perpendicular al lado, hacia afuera.
     const mid = corner(1, k, 0);
     const midN = corner(1, n, 0);
     const len = Math.hypot(mid[0] + midN[0], mid[2] + midN[2]);

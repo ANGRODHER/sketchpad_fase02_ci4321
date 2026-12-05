@@ -54,9 +54,8 @@ function group(name: string, x: number, y: number): SceneNode {
 const textWidth = (text: string, scale: number) => (text.length * GLYPH_WIDTH - 1) * scale;
 
 /**
- * Texto: un nodo por letra, cada uno muestra su celda del atlas de la fuente mediante uvRect (matriz de textura).
- * Debajo va una copia oscura desplazada que hace de sombra. align: 0 izquierda, 0.5 centro, 1 derecha.
- */
+ * un nodo por letra, cada uno muestra su celda del atlas de la fuente mediante uvRect (matriz de textura).
+ * Debajo va una copia oscura desplazada que hace de sombra. */
 class HudText {
   readonly node: SceneNode;
   private current = '';
@@ -165,10 +164,10 @@ export class Hud {
     updateWorldMatrices(this.root);
   }
 
-  /** Dibuja la interfaz encima de lo que ya hay. Deja el estado de GL y de FF como lo encontró la escena 3D. */
+  /** Dibuja la interfaz encima de lo que ya hay. */
   render(ff: FixedFunction, sceneProjection: mat4): void {
     const gl = this.gl;
-    // Cámara ortográfica: proyección en pixeles y vista identidad. No se borra el color: no hay fondo.
+    // Cámara ortográfica: proyección en pixeles y vista identidad.
     ff.setProjectionMatrix(this.projection);
     ff.setViewMatrix(this.identity);
     gl.disable(gl.DEPTH_TEST);

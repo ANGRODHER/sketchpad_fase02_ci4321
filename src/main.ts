@@ -110,10 +110,8 @@ const DEG = Math.PI / 180;
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 
-// ---------------------------------------------------------------------------
-// WebGL: contexto, mallas (VAO) y estado fijo
-// ---------------------------------------------------------------------------
 
+// WebGL: contexto, mallas (VAO) y estado fijo
 function getContext(canvas: HTMLCanvasElement): WebGL2RenderingContext {
   const gl = canvas.getContext('webgl2');
   if (!gl) throw new Error('WebGL2 is not available.');
@@ -147,7 +145,7 @@ function setupState(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement): void
   gl.enable(gl.CULL_FACE);
 }
 
-/** Proyección en perspectiva de la escena 3D (la interfaz usa su propia proyección ortográfica). */
+/** Proyección en perspectiva de la escena 3D. */
 const projection = mat4.perspective(mat4.create(), FOV, CANVAS_WIDTH / CANVAS_HEIGHT, NEAR, FAR);
 
 function setupLighting(ff: FF): void {
@@ -157,19 +155,12 @@ function setupLighting(ff: FF): void {
   ff.setProjectionMatrix(projection);
 }
 
-// ---------------------------------------------------------------------------
-// Estado del juego
-// ---------------------------------------------------------------------------
 
-/** 0 = tercera persona, 1 = cenital, 2 = primera persona. La tecla C las recorre en ese orden. */
+// Estado del juego
+/** 0 = tercera persona, 1 = cenital, 2 = primera persona. */
 type CameraMode = 0 | 1 | 2;
 const CAMERA_NAMES = ['TERCERA PERSONA', 'CENITAL', 'PRIMERA PERSONA'] as const;
 const MAX_SCORE = TARGET_POSITIONS.length + ENEMY_POSITIONS.length;
-
-/**
- * Estado del anillo triangular, en coordenadas locales del tanque. Se suaviza hacia un objetivo que depende
- * de la velocidad del tanque, así se retrasa al arrancar y vuelve solo al centro al frenar.
- */
 const ring = { spin: 0, offsetX: 0, offsetZ: 0, tiltX: 0, tiltZ: 0 };
 /** Velocidad del tanque en sus ejes locales (unidades/s) y de giro (radianes/s), medidas en moveTank. */
 const tankMotion = { velLocalX: 0, velLocalZ: 0, yawRate: 0 };
@@ -207,10 +198,8 @@ function resetGame(): void {
   Object.assign(tankMotion, { velLocalX: 0, velLocalZ: 0, yawRate: 0 });
 }
 
-// ---------------------------------------------------------------------------
-// Entrada: teclas sostenidas (keysDown) y pulsaciones de un frame (keysPressed), por KeyboardEvent.code
-// ---------------------------------------------------------------------------
 
+// Entrada: teclas sostenidas (keysDown) y pulsaciones de un frame (keysPressed), por KeyboardEvent.code
 const keysDown = new Set<string>();
 const keysPressed = new Set<string>();
 const PREVENT_DEFAULT_KEYS = new Set(['Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
@@ -227,7 +216,6 @@ function setupInput(): void {
   window.addEventListener('blur', () => keysDown.clear());
 }
 
-/** Lo que el jugador quiere hacer en este frame, ya interpretado. */
 const input = {
   move: 0, // W +1 avanza, S -1 retrocede
   turn: 0, // A +1 gira a la izquierda, D -1 a la derecha
@@ -260,10 +248,8 @@ function processInput(): void {
   keysPressed.clear();
 }
 
-// ---------------------------------------------------------------------------
-// Árbol de escena
-// ---------------------------------------------------------------------------
 
+// Árbol de escena
 interface World {
   root: SceneNode;
   tank: SceneNode; // raíz del tanque: posición, flotación y rumbo
@@ -329,7 +315,7 @@ interface Textures {
 const lit = (color: RGBA): Material => ({ color, texture: null, lit: true });
 const glow = (color: RGBA): Material => ({ color, texture: null, lit: false });
 
-/** Crea un nodo con malla y una transformación local fija (la escala solo afecta a la malla, no a sus hermanos). */
+/** Crea un nodo con malla y una transformación local fija */
 function part(name: string, mesh: Mesh, material: Material, build: (m: mat4) => void): SceneNode {
   const node = new SceneNode(name, mesh, material);
   build(node.local);
@@ -580,10 +566,8 @@ function buildWorld(meshes: Meshes, textures: Textures): World {
   return { root, skybox, billboards, ...tankParts, bullet, previewDots, targets, enemies, tankMaterial };
 }
 
-// ---------------------------------------------------------------------------
-// Simulación
-// ---------------------------------------------------------------------------
 
+// Simulación
 /** Caja de colisión de cada torreta enemiga (su base cilíndrica envuelta en una AABB). */
 const enemyBoxes: AABB[] = ENEMY_POSITIONS.map((p) =>
   aabbFromCenter([p[0], p[1] + ENEMY_BASE_HEIGHT / 2, p[2]], [ENEMY_BASE_RADIUS, ENEMY_BASE_HEIGHT / 2, ENEMY_BASE_RADIUS]),
@@ -634,11 +618,6 @@ function moveTank(dt: number): void {
   }
 }
 
-/**
- * Inercia del anillo. Objetivos: desplazamiento opuesto a la velocidad local, inclinación opuesta al empuje
- * y giro opuesto al del tanque. El desplazamiento y la inclinación se acercan a su objetivo con un suavizado
- * exponencial (independiente de los FPS); sin movimiento el objetivo es 0 y el anillo vuelve al centro.
- */
 function updateRing(dt: number): void {
   ring.spin -= RING_COUNTER_SPIN * tankMotion.yawRate * dt;
   const k = 1 - Math.exp(-RING_RESPONSE * dt);
@@ -780,13 +759,12 @@ function updateProjectileTransforms(world: World): void {
     world.bullet.visible = true;
   } else {
     mat4.translate(b, world.muzzle.world, [0, 0, -BULLET_RADIUS]);
-    world.bullet.visible = state.camera !== 2; // en primera persona taparía la vista
+    world.bullet.visible = state.camera !== 2; 
   }
   mat4.scale(b, b, [BULLET_RADIUS, BULLET_RADIUS, BULLET_RADIUS]);
 
   let points = state.flight === null ? previewPoints(world) : [];
   if (state.camera === 2) {
-    // En primera persona los puntos pegados a la cámara se verían enormes: se omiten los del primer tramo.
     const m = world.muzzle.world;
     points = points.filter((p) => Math.hypot(p[0] - m[12], p[1] - m[13], p[2] - m[14]) > FIRST_PERSON_PREVIEW_SKIP);
   }
@@ -810,7 +788,7 @@ function update(dt: number, world: World): void {
   applyInput(dt);
   aimEnemies(dt);
   updateLocalTransforms(world);
-  updateWorldMatrices(world.root); // la punta del cañón ya tiene su posición de este frame
+  updateWorldMatrices(world.root); 
 
   if (input.fire && state.flight === null) {
     const origin: Vec3 = [0, 0, 0];
@@ -827,10 +805,8 @@ function update(dt: number, world: World): void {
   updateWorldMatrices(world.root);
 }
 
-// ---------------------------------------------------------------------------
-// Cámaras
-// ---------------------------------------------------------------------------
 
+// Cámaras
 const view = mat4.create();
 
 function updateCamera(ff: FF, world: World): void {
@@ -855,10 +831,8 @@ function updateCamera(ff: FF, world: World): void {
   ff.setViewMatrix(view);
 }
 
-// ---------------------------------------------------------------------------
-// Render
-// ---------------------------------------------------------------------------
 
+// Render
 const normalMatrix = mat3.create();
 const drawList: SceneNode[] = [];
 const texMatrix = mat3.create();
@@ -874,7 +848,6 @@ function renderSkybox(gl: WebGL2RenderingContext, ff: FF, skybox: SceneNode): vo
   ff.disable(LIGHTING);
   ff.enable(TEXTURE_2D);
   ff.setTextureMatrix(mat3.create());
-  // console.log(ff.getState().matrices.texture);
   gl.activeTexture(gl.TEXTURE0 + TEXTURE_UNIT);
 
   for (const node of collectDrawables(skybox, skyDrawList)) {
@@ -976,7 +949,7 @@ function render(gl: WebGL2RenderingContext, ff: FF, world: World, hud: Hud): voi
   for (const node of opaqueList) drawNode(gl, ff, node);
 
   // 2. Billboards: de atrás hacia adelante (según la cámara), con mezcla alfa y SIN escribir
-  //    profundidad. Siguen haciendo depth test, así que un objeto delante los tapa bien.
+  //    profundidad. 
   billboardList.sort((a, b) => viewDepth(a) - viewDepth(b));
   gl.disable(gl.CULL_FACE);
   gl.depthMask(false);
@@ -1001,10 +974,8 @@ function render(gl: WebGL2RenderingContext, ff: FF, world: World, hud: Hud): voi
   hud.render(ff, projection);
 }
 
-// ---------------------------------------------------------------------------
-// Arranque
-// ---------------------------------------------------------------------------
 
+// Arranque
 async function run(canvas: HTMLCanvasElement): Promise<void> {
   const gl = getContext(canvas);
   const ff = createFixedFunction(gl, { debug: true });
